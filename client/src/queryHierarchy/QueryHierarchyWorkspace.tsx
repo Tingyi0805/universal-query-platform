@@ -18,8 +18,11 @@ function checked(v:View):View{
   v.actions.some(a=>!["ROW","COLUMN","MORE"].includes(a.trigger)||!["PAGE","PANEL","MODAL"].includes(a.display)))throw Error("HIERARCHY_RESPONSE_INVALID");
  return v;
 }
-export function QueryHierarchyWorkspace({rootQueryId,values,accessToken,onExit}:{rootQueryId:number;values:Record<string,unknown>;accessToken:string|null;onExit:()=>void}){
- const base=`/queries/${rootQueryId}/hierarchy`,[view,setView]=useState<View|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState("");
+type PinContext={sessionId:string;csrfToken:string};
+function hierarchyPath(queryId:number,pin?:PinContext){return `${pin?"/workstations/current":""}/queries/${queryId}/hierarchy`;}
+function pinOptions(pin?:PinContext):RequestInit{return pin?{credentials:"same-origin",headers:{"x-workstation-csrf":pin.csrfToken}}:{};}
+export function QueryHierarchyWorkspace({rootQueryId,values,accessToken,onExit,pinSession}:{rootQueryId:number;values:Record<string,unknown>;accessToken:string|null;onExit:()=>void;pinSession?:PinContext}){
+ const base=hierarchyPath(rootQueryId,pinSession),[view,setView]=useState<View|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState("");
  const [mode,setMode]=useState<"PAGE"|"PANEL"|"MODAL">("PAGE"),[searchColumn,setSearchColumn]=useState(""),[searchText,setSearchText]=useState("");
  const fence=useRef(new WorkstationIdentity()),context=useRef<string|null>(null),epoch=useRef(0),alive=useRef(true),expiry=useRef<ReturnType<typeof setTimeout>|null>(null);
  const container=useRef<HTMLElement|null>(null);
@@ -28,11 +31,11 @@ export function QueryHierarchyWorkspace({rootQueryId,values,accessToken,onExit}:
  function discard(reason="已停止查詢，請重新登入或回主層。"){
   const old=context.current;context.current=null;epoch.current++;fence.current.clear();if(expiry.current)clearTimeout(expiry.current);
   setView(null);setSearchText("");setSearchColumn("");setBusy(false);setMessage(reason);setMode("PAGE");
-  if(old)void apiRequest(base+`/contexts/${old}`,{method:"DELETE",keepalive:true,body:"{}"},accessToken,()=>false).catch(()=>{});
+  if(old)void apiRequest(base+`/contexts/${old}`,{...pinOptions(pinSession),method:"DELETE",keepalive:true,body:"{}"},pinSession?null:accessToken,()=>false).catch(()=>{});
  }
  async function request(path:string,body:unknown,display?:"PAGE"|"PANEL"|"MODAL"){
   const current=++epoch.current;fence.current.clear();setBusy(true);setView(null);setMessage("");
-  try{const v=checked(await fence.current.run(signal=>apiRequest<View>(base+path,{method:"POST",signal,body:JSON.stringify(body)},accessToken,()=>alive.current&&current===epoch.current)));
+  try{const v=checked(await fence.current.run(signal=>apiRequest<View>(base+path,{...pinOptions(pinSession),method:"POST",signal,body:JSON.stringify(body)},pinSession?null:accessToken,()=>!pinSession&&alive.current&&current===epoch.current)));
    if(!alive.current||epoch.current!==current)return;context.current=v.contextId;setView(v);setSearchColumn(v.controls.search?.column??v.columns.find(c=>c.canFilter)?.key??"");setSearchText(v.controls.search?.text??"");
    if(display)setMode(display);if(v.depth===1)setMode("PAGE");if(expiry.current)clearTimeout(expiry.current);
    expiry.current=setTimeout(()=>discard("查詢階層已到期，已清除資料；請重新回主層。"),Math.min(2147483647,Date.parse(v.expiresAtUtc)-Date.now()));
@@ -54,12 +57,12 @@ export function QueryHierarchyWorkspace({rootQueryId,values,accessToken,onExit}:
   alive.current=true;const purge=()=>discard(),hidden=()=>{if(document.hidden)purge();};
   const channel=typeof BroadcastChannel!=="undefined"?new BroadcastChannel("uqp-workstation-identity"):null;
   if(channel)channel.onmessage=()=>window.dispatchEvent(new Event("uqp-interactive-clear"));
-  window.addEventListener("uqp-interactive-clear",purge);window.addEventListener("offline",purge);window.addEventListener("pagehide",purge);document.addEventListener("visibilitychange",hidden);
+  window.addEventListener("uqp-interactive-clear",purge);window.addEventListener("uqp-hierarchy-close",purge);window.addEventListener("offline",purge);window.addEventListener("pagehide",purge);document.addEventListener("visibilitychange",hidden);
   // Defer until mount settles: React StrictMode's setup/cleanup replay must
   // cancel the first start, not create/audit the same root request twice.
   const startup=window.setTimeout(()=>void request("/contexts",{values}),0);
-  return()=>{window.clearTimeout(startup);alive.current=false;discard("");channel?.close();window.removeEventListener("uqp-interactive-clear",purge);window.removeEventListener("offline",purge);window.removeEventListener("pagehide",purge);document.removeEventListener("visibilitychange",hidden);};
- },[rootQueryId,accessToken]);
+  return()=>{window.clearTimeout(startup);alive.current=false;discard("");channel?.close();window.removeEventListener("uqp-interactive-clear",purge);window.removeEventListener("uqp-hierarchy-close",purge);window.removeEventListener("offline",purge);window.removeEventListener("pagehide",purge);document.removeEventListener("visibilitychange",hidden);};
+ },[rootQueryId,accessToken,pinSession?.sessionId,pinSession?.csrfToken]);
  const go=(edge:View["actions"][number],i:number)=>{if(view&&!busy)void request(`/contexts/${view.contextId}/navigate`,{edge:edge.id,rowRef:view.rowRefs[i]},edge.display);};
  const back=()=>{if(view&&!busy)void request(`/contexts/${view.contextId}/back`,{},"PAGE");};
  const page=(controls:Controls)=>{if(view&&!busy)void request(`/contexts/${view.contextId}/page`,controls);};
@@ -82,10 +85,11 @@ export function QueryHierarchyWorkspace({rootQueryId,values,accessToken,onExit}:
  {view.pagination.capped&&<p className="runtime-pagination-note" role="status">已達 Dataset 筆數上限，並非來源全部資料。</p>}<p className="hierarchy-hint">每頁由伺服器取得並重新稽核；欄位搜尋／排序僅限允許原始顯示的欄位。</p></>}
  </section>;
 }
-export function QueryHierarchyLauncher({queryId,values,accessToken,onStart}:{queryId:number;values:Record<string,unknown>;accessToken:string|null;onStart:()=>void}){
+export function QueryHierarchyLauncher({queryId,values,accessToken,onStart,pinSession,disabled=false}:{queryId:number;values:Record<string,unknown>;accessToken:string|null;onStart:()=>void;pinSession?:PinContext;disabled?:boolean}){
+ const identityKey=pinSession?.sessionId??accessToken;
  const [available,setAvailable]=useState(false),[active,setActive]=useState<{values:Record<string,unknown>;token:string|null;queryId:number}|null>(null);
- useEffect(()=>{setAvailable(false);setActive(null);const c=new AbortController();void apiRequest<{available:boolean}>(`/queries/${queryId}/hierarchy/capabilities`,{signal:c.signal},accessToken).then(v=>{if(!c.signal.aborted)setAvailable(v.available===true);}).catch(()=>{});
+ useEffect(()=>{setAvailable(false);setActive(null);const c=new AbortController();void apiRequest<{available:boolean}>(hierarchyPath(queryId,pinSession)+"/capabilities",{...pinOptions(pinSession),signal:c.signal},pinSession?null:accessToken,()=>!pinSession&&!c.signal.aborted).then(v=>{if(!c.signal.aborted)setAvailable(v.available===true);}).catch(()=>{});
   const clear=()=>setActive(null);window.addEventListener("uqp-interactive-clear",clear);window.addEventListener("uqp-hierarchy-close",clear);return()=>{c.abort();window.removeEventListener("uqp-interactive-clear",clear);window.removeEventListener("uqp-hierarchy-close",clear);};
- },[queryId,accessToken]);
- return <>{available&&!active&&<div className="hierarchy-launcher"><button className="secondary-button" type="button" onClick={()=>{onStart();setActive({values:structuredClone(values),token:accessToken,queryId});}}>開啟多層分頁查詢</button></div>}{active&&active.token===accessToken&&active.queryId===queryId&&<QueryHierarchyWorkspace rootQueryId={queryId} values={active.values} accessToken={accessToken} onExit={()=>setActive(null)}/>}</>;
+ },[queryId,accessToken,pinSession?.sessionId,pinSession?.csrfToken]);
+ return <>{available&&!active&&<div className="hierarchy-launcher"><button className="secondary-button" type="button" disabled={disabled} onClick={()=>{onStart();setActive({values:structuredClone(values),token:identityKey,queryId});}}>開啟多層分頁查詢</button></div>}{active&&active.token===identityKey&&active.queryId===queryId&&<QueryHierarchyWorkspace rootQueryId={queryId} values={active.values} accessToken={accessToken} pinSession={pinSession} onExit={()=>setActive(null)}/>}</>;
 }
