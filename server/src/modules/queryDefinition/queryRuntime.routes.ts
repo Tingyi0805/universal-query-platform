@@ -122,7 +122,7 @@ export function createQueryRuntimeRouter(deps = defaultQueryRuntimeDependencies,
     try {
       return { kind: "legacy" as const, context: await deps.delivery.open(id, action, verify) };
     } catch (error) {
-      if (requestIdentity || !managerDelivery || !(error instanceof DatasetDeliverySnapshotError) ||
+      if (!managerDelivery || !(error instanceof DatasetDeliverySnapshotError) ||
           error.code !== "DATASET_DELIVERY_POLICY_UNCONFIRMED") throw error;
       // An explicit current manager publication receipt is required; missing
       // legacy policy alone never authorizes an ordinary user or export.
