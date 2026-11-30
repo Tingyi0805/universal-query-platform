@@ -3,6 +3,7 @@ import { apiRequest } from "../api/client";
 import { WorkstationIdentity } from "../security/workstationIdentity";
 import "./WorkstationPinPage.css";
 import { useAuth } from "../auth/AuthContext";
+import { QueryHierarchyLauncher } from "../queryHierarchy/QueryHierarchyWorkspace";
 
 type Session = { user: { id: number; username: string; displayName: string } | null; sessionId: string | null; csrfToken: string; idleSeconds: number };
 type Query = { id: number; code: string; name: string };
@@ -22,6 +23,7 @@ export function WorkstationPinPage() {
   const lastActivity = useRef(Date.now()), lastTouch = useRef(0), channel = useRef<BroadcastChannel | null>(null);
   const updateSession = (value: Session | null) => { current.current = value; setSession(value); };
   function clear() {
+    window.dispatchEvent(new Event("uqp-hierarchy-close"));
     fence.current.clear(); queryFence.current.clear(); selection.current++; updateSession(null); setUsername(""); setPin(""); setCredential("");
     setQueries([]); setQueryId(""); setParameters([]); setValues({}); setResult(null); setMessage("");
   }
@@ -103,6 +105,7 @@ export function WorkstationPinPage() {
     } finally { operation.current = false; if (alive.current) setBusy(false); }
   }
   async function selectQuery(id: string) {
+    window.dispatchEvent(new Event("uqp-hierarchy-close"));
     queryFence.current.clear(); const selected = ++selection.current; setQueryId(id); setParameters([]); setValues({}); setResult(null); setMessage("");
     if (!id) return;
     try {
@@ -112,6 +115,7 @@ export function WorkstationPinPage() {
   }
   async function execute(event: FormEvent) {
     event.preventDefault(); if (operation.current || !current.current?.user) return;
+    window.dispatchEvent(new Event("uqp-hierarchy-close"));
     operation.current = true; setBusy(true); setResult(null); setMessage("");
     const state = current.current;
     try {
@@ -130,6 +134,7 @@ export function WorkstationPinPage() {
       <p>只提供已授權的非敏感唯讀查詢；閒置後自動鎖定。</p>
       <label htmlFor="workstation-query">查詢</label><select id="workstation-query" value={queryId} disabled={busy} onChange={event => { void selectQuery(event.target.value); }}><option value="">請選擇</option>{queries.map(q => <option key={q.id} value={q.id}>{q.name}</option>)}</select>
       {queryId && <form onSubmit={execute}>{parameters.map(p => <label key={p.name}>{p.label || p.name}<input value={values[p.name] ?? ""} required={p.isRequired} type={p.dataType === "DATE" ? "date" : p.dataType === "NUMBER" ? "number" : "text"} onChange={e => setValues(old => ({ ...old, [p.name]: e.target.value }))} /></label>)}<button disabled={busy} type="submit">{busy ? "查詢中…" : "執行查詢"}</button></form>}
+      {queryId && session.sessionId && <QueryHierarchyLauncher key={`${session.sessionId}:${queryId}`} queryId={Number(queryId)} values={values} accessToken={null} pinSession={{sessionId:session.sessionId,csrfToken:session.csrfToken}} disabled={busy} onStart={()=>{setResult(null);setMessage("");}}/>}
       {result && <div className="workstation-results"><table><thead><tr>{result.columns.map(c => <th key={c.name}>{c.name}</th>)}</tr></thead><tbody>{result.rows.map((row, i) => <tr key={i}>{result.columns.map(c => <td key={c.name}>{row[c.name] == null ? "" : String(row[c.name])}</td>)}</tr>)}</tbody></table>{result.truncated && <p>結果已截斷，請縮小查詢範圍。</p>}</div>}
     </> : <>
       <form onSubmit={submit} autoComplete="off"><label>帳號<input autoComplete="off" value={username} maxLength={100} disabled={busy} onChange={e => setUsername(e.target.value)} /></label>
