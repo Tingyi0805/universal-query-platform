@@ -48,7 +48,7 @@ export function createWorkstationPinRouter(deps = defaultWorkstationPinRouteDepe
         res.status(400).json({ error: { code: "PIN_PAIR_INVALID" } }); return;
       }
       const old = readOpaqueCookie(req.headers.cookie, credentialCookie);
-      if (old && old !== value) { res.status(409).json({ error: { code: "PIN_ALREADY_PAIRED" } }); return; }
+      if (old && old !== value && await deps.sessions.credential(old)) { res.status(409).json({ error: { code: "PIN_ALREADY_PAIRED" } }); return; }
       if (!await deps.sessions.credential(value)) { res.status(401).json({ error: { code: "PIN_CREDENTIAL_INVALID" } }); return; }
       await deps.service.lock(value, auditRequestContext(req));
       setOpaqueCookie(res, credentialCookie, value, 30 * 24 * 60 * 60 * 1000);
@@ -63,7 +63,7 @@ export function createWorkstationPinRouter(deps = defaultWorkstationPinRouteDepe
       const actor = await deps.service.current(session, credential, auditRequestContext(req));
       // Keep the current opaque cookie for CSRF binding, even when expired.
       res.json({ user: actor ? { id: actor.userId, username: actor.username, displayName: actor.displayName } : null,
-        sessionId: actor?.sessionId ?? null, idleSeconds: pinIdleSeconds,
+        sessionId: actor?.sessionId ?? null, idleSeconds: actor?.idleSeconds??pinIdleSeconds,
         csrfToken: workstationCsrf(deps.key(), credential, session) });
     } catch (error) { next(error); }
   });
@@ -87,7 +87,7 @@ export function createWorkstationPinRouter(deps = defaultWorkstationPinRouteDepe
       if (!actor) { res.status(409).json({ error: { code: "PIN_SWITCH_STALE" } }); return; }
       setOpaqueCookie(res, sessionCookie, result.token);
       res.json({ user: { id: actor.userId, username: actor.username, displayName: actor.displayName }, sessionId: actor.sessionId,
-        idleSeconds: pinIdleSeconds, csrfToken: workstationCsrf(deps.key(), String(res.locals.pinCredential), result.token) });
+        idleSeconds: actor.idleSeconds??pinIdleSeconds, csrfToken: workstationCsrf(deps.key(), String(res.locals.pinCredential), result.token) });
     } catch (error) { next(error); }
   });
   for (const path of ["/lock", "/logout"]) router.post(path, async (req, res, next) => {
