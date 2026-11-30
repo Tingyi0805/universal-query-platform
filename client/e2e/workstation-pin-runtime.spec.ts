@@ -1,7 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
-async function setup(page: Page) {
+async function setup(page: Page, hierarchy=false) {
   const state = { user: null as { id: number; username: string; displayName: string } | null, sessionId: null as string | null,
-    failLogin: false, locks: 0, logins: 0, pending: null as (() => void) | null, delay: false };
+    failLogin: false, locks: 0, logins: 0, pending: null as (() => void) | null, delay: false, hierarchyRequests:[] as {path:string;csrf:string|null;authorization:string|null}[] };
   await page.route("**/api/workstations/current/**", async route => {
     const path = new URL(route.request().url()).pathname.split("/current")[1]!;
     let body: unknown = {};
@@ -17,6 +17,16 @@ async function setup(page: Page) {
     else if (path === "/activity") body = { status: "OK", sessionId: state.sessionId };
     else if (path === "/queries") body = { queries: [{ id: 4, code: "ROOMS", name: "非敏感房間查詢" }] };
     else if (path === "/queries/4") body = { parameters: [{ name: "WARD", label: "病區", dataType: "STRING", isRequired: false, optionMode: "NONE" }] };
+    else if (hierarchy && path.startsWith("/queries/4/hierarchy/")) {
+      const actor=state.user?.username,child=path.endsWith("/navigate");
+      state.hierarchyRequests.push({path,csrf:route.request().headers()["x-workstation-csrf"]??null,authorization:route.request().headers().authorization??null});
+      if(path.endsWith("/capabilities"))body={available:true};
+      else if(route.request().method()==="DELETE")body={status:"OK"};
+      else{
+        if(child&&state.delay)await new Promise<void>(resolve=>{state.pending=resolve;});
+        body={contextId:"A".repeat(43),expiresAtUtc:new Date(Date.now()+120000).toISOString(),depth:child?2:1,trail:child?["主層","明細"]:["主層"],query:{name:child?"明細":"主層"},layout:"TABLE",controls:{page:1,search:null,sort:null},result:{columns:[{name:"ROOM"}],rows:[{ROOM:child?`${actor}-DETAIL-ONLY`:`${actor}-ROOT-ONLY`}]},pagination:{page:1,pageSize:20,totalRows:1,totalPages:1,capped:false},columns:[{key:"c0",name:"ROOM",label:"房間",canFilter:true,alignment:"LEFT"}],rowRefs:["B".repeat(43)],actions:child?[]:[{id:"open",label:"明細",trigger:"COLUMN",display:"PAGE",columnKey:"c0"}]};
+      }
+    }
     else if (path === "/queries/4/execute") {
       const actor = state.user?.username;
       if (state.delay) await new Promise<void>(resolve => { state.pending = resolve; });
@@ -81,3 +91,34 @@ for (const [platform, width, height, touch] of [["Windows", 1280, 800, false], [
     await context.close();
   });
 }
+
+test("shared PIN station uses same hierarchy controls and cookie/CSRF, A to B removes all previous levels",async({page})=>{
+ const state=await setup(page,true);await login(page);
+ await page.getByLabel("查詢",{exact:true}).selectOption("4");
+ await page.getByRole("button",{name:"開啟多層分頁查詢",exact:true}).click();
+ await page.getByRole("button",{name:"A-ROOT-ONLY",exact:true}).click();
+ await expect(page.getByText("A-DETAIL-ONLY",{exact:true})).toBeVisible();
+ expect(state.hierarchyRequests.every(r=>r.csrf==="synthetic-session-csrf"&&r.authorization===null)).toBe(true);
+ await page.getByRole("button",{name:"鎖定／切換使用者"}).click();
+ await expect(page.getByLabel("PIN",{exact:true})).toBeVisible();
+ await expect(page.getByText("A-DETAIL-ONLY",{exact:true})).toHaveCount(0);
+ await expect(page.getByText("A-ROOT-ONLY",{exact:true})).toHaveCount(0);
+ await login(page,"B");
+ await page.getByLabel("查詢",{exact:true}).selectOption("4");
+ await page.getByRole("button",{name:"開啟多層分頁查詢",exact:true}).click();
+ await expect(page.getByRole("button",{name:"B-ROOT-ONLY",exact:true})).toBeVisible();
+ await expect(page.getByText("A-DETAIL-ONLY",{exact:true})).toHaveCount(0);
+});
+test("late child response after a PIN lock cannot repopulate the new identity",async({page})=>{
+ const state=await setup(page,true);await login(page);
+ await page.getByLabel("查詢",{exact:true}).selectOption("4");
+ await page.getByRole("button",{name:"開啟多層分頁查詢",exact:true}).click();
+ state.delay=true;await page.getByRole("button",{name:"A-ROOT-ONLY",exact:true}).click();
+ await expect.poll(()=>state.pending!==null).toBe(true);
+ await page.getByRole("button",{name:"鎖定／切換使用者"}).click();
+ await expect(page.getByLabel("PIN",{exact:true})).toBeVisible();
+ await login(page,"B");
+ state.pending?.();
+ await expect(page.getByText("A-DETAIL-ONLY",{exact:true})).toHaveCount(0);
+ await expect(page.getByText("A-ROOT-ONLY",{exact:true})).toHaveCount(0);
+});
