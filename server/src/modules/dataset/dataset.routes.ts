@@ -374,7 +374,7 @@ datasetRouter.put("/:id", async (req, res, next) => {
     assertSelectOnlySql(parsed.data.sqlText);
     await updateDataset(id.data, parsed.data, req.authUser!.id, auditRequestContext(req));
     const parameterNames = extractParameterNames(parsed.data.sqlText);
-    res.json({ status: "OK", parameterNames });
+    res.json({ status: "OK", parameterNames, dataset: await getDataset(id.data) });
   } catch (error) {
     if (error instanceof Error && error.message === "DATASET_NOT_FOUND") {
       res.status(404).json({ error: { code: error.message, message: "找不到 Dataset。" } });
