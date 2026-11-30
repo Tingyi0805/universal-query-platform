@@ -179,7 +179,8 @@ export async function updateQueryDefinition(id: number, input: QueryDefinitionIn
   }
 }
 
-export async function publishQueryDefinition(id: number, userId: number, approveSourceMinimizedResult = false): Promise<void> {
+export async function publishQueryDefinition(id: number, userId: number, approveSourceMinimizedResult = false, approvePinReadOnly = false): Promise<void> {
+  if (approvePinReadOnly && !approveSourceMinimizedResult) throw new Error("QUERY_PIN_APPROVAL_REQUIRED");
   const pool = await requirePool();
   const tx = new sql.Transaction(pool);
   await tx.begin(sql.ISOLATION_LEVEL.SERIALIZABLE);
@@ -217,6 +218,18 @@ export async function publishQueryDefinition(id: number, userId: number, approve
     // Explicit whole-result approval is a separate internal Query grant, not
     // an inferred legacy sensitivity policy or a public playback grant.
     // Preserve legacy publishing semantics when existing protections are present.
+    if (approvePinReadOnly) {
+      // PIN is a lower-assurance session. Only a current SYSTEM_ADMIN may
+      // explicitly approve this whole result as non-sensitive and read-only.
+      const admin = await new sql.Request(tx).input("actor",sql.BigInt,userId).query(`
+        SELECT u.Id FROM uqp.AppUser u WITH(HOLDLOCK)
+        WHERE u.Id=@actor AND u.IsActive=1 AND EXISTS(
+          SELECT 1 FROM uqp.UserRole ur WITH(HOLDLOCK)
+          JOIN uqp.Role r WITH(HOLDLOCK) ON r.Id=ur.RoleId
+          WHERE ur.UserId=u.Id AND r.Code=N'SYSTEM_ADMIN' AND r.IsActive=1)
+      `);
+      if(admin.recordset.length!==1) throw new Error("QUERY_PIN_APPROVAL_REQUIRED");
+    }
     if (approveSourceMinimizedResult) {
       const legacy = await new sql.Request(tx).input("datasetId", sql.BigInt, datasetId).query(`
         SELECT CASE WHEN EXISTS (SELECT 1 FROM uqp.DatasetSensitivePolicyVersion WITH(HOLDLOCK) WHERE DatasetId=@datasetId)
@@ -246,11 +259,14 @@ export async function publishQueryDefinition(id: number, userId: number, approve
         const publishedStamp = stamp.recordset[0]?.PublishedStamp;
         if (typeof publishedStamp !== "string" || !publishedStamp) throw new Error("QUERY_NOT_PUBLISHABLE");
         const parameters = { ...evidence.data, queryId: id, publishedStamp,
-          datasetApprovalDecisionId: approval.managerApproval.decisionId };
+          datasetApprovalDecisionId: approval.managerApproval.decisionId,
+          ...(approvePinReadOnly ? { pinReadOnlyApproved: true } : {}) };
         if (JSON.stringify(parameters).length > 20000) throw new Error("QUERY_APPROVAL_COLUMNS_REQUIRED");
         const auditId = await writeAuditEvent({ eventType: "QUERY_WHOLE_RESULT_APPROVED",
           userId, datasetId, queryDefinitionId: id, parameters }, tx);
         if (!Number.isSafeInteger(auditId) || auditId <= 0) throw new Error("QUERY_APPROVAL_RECORD_FAILED");
+      } else if (approvePinReadOnly) {
+        throw new Error("QUERY_PIN_LEGACY_PROTECTION_REQUIRED");
       } else if (hasLegacy !== 1 && hasLegacy !== true) {
         throw new Error("QUERY_APPROVAL_RECORD_FAILED");
       }
