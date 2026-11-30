@@ -99,7 +99,7 @@ test("shared PIN station uses same hierarchy controls and cookie/CSRF, A to B re
  await page.getByRole("button",{name:"A-ROOT-ONLY",exact:true}).click();
  await expect(page.getByText("A-DETAIL-ONLY",{exact:true})).toBeVisible();
  expect(state.hierarchyRequests.every(r=>r.csrf==="synthetic-session-csrf"&&r.authorization===null)).toBe(true);
- await page.getByRole("button",{name:"鎖定／切換使用者"}).click();
+ await page.getByRole("button",{name:"鎖定工作站並切換人員",exact:true}).click();
  await expect(page.getByLabel("PIN",{exact:true})).toBeVisible();
  await expect(page.getByText("A-DETAIL-ONLY",{exact:true})).toHaveCount(0);
  await expect(page.getByText("A-ROOT-ONLY",{exact:true})).toHaveCount(0);
