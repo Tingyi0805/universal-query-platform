@@ -253,9 +253,10 @@ export function QueryPublisherPage() {
     } finally { setPortalSaving(false); }
   }
 
-  async function setPublished(published: boolean) {
+  async function setPublished(published: boolean, approvePinReadOnly = false) {
     if (!form.id || !canPublish) return;
     if (published && !window.confirm("確認核准發佈此 Query？請確認 Dataset 的 SQL 僅回傳授權對象所需資料；既有患者及遮蔽設定不會被解除，公開播放需獨立授權。")) return;
+    if (published && approvePinReadOnly && !window.confirm("確認允許此 Query 透過共用工作站 PIN 唯讀查詢？請確認整份 SQL 輸出不含病人識別、病歷、敏感個資或其他需完整帳密驗證的資訊。每一層 Query 都需獨立核准；不開放匯出或公開播放。")) return;
     setError("");
     setNotice("");
     try {
@@ -264,11 +265,11 @@ export function QueryPublisherPage() {
         queryDefinition: QueryDefinition;
       }>(`/query-definitions/${form.id}/${published ? "publish" : "unpublish"}`, {
         method: "POST",
-        ...(published ? { body: JSON.stringify({ approveSourceMinimizedResult: true }) } : {}),
+        ...(published ? { body: JSON.stringify({ approveSourceMinimizedResult: true, ...(approvePinReadOnly ? {approvePinReadOnly:true} : {}) }) } : {}),
       }, accessToken);
 
       if (result.queryDefinition) applyQueryToForm(result.queryDefinition);
-      setNotice(result.queryDefinition?.isPublished ? "Query 已發佈。" : "Query 已取消發佈。");
+      setNotice(result.queryDefinition?.isPublished ? (approvePinReadOnly ? "Query 已發佈，並核准非敏感 PIN 唯讀查詢。" : "Query 已發佈。") : "Query 已取消發佈。");
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : "發佈狀態更新失敗。");
@@ -718,6 +719,9 @@ export function QueryPublisherPage() {
                 <button className="secondary-button" type="button" onClick={() => void setPublished(!form.isPublished)}>
                   {form.isPublished ? "取消發佈" : "發佈"}
                 </button>
+              )}
+              {form.id && !form.isArchived && !form.isPublished && canPublish && (
+                <button className="secondary-button" type="button" onClick={() => void setPublished(true,true)}>發佈並允許 PIN 唯讀查詢</button>
               )}
               {form.id && !form.isArchived && (
                 <button className="secondary-button" type="button" onClick={() => void archiveSelected()}>封存</button>
