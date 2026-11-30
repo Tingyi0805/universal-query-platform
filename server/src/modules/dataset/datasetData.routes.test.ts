@@ -74,7 +74,7 @@ async function setup() {
     patientState: async () => ({ status: state.patientStatus, fingerprint: state.patientFingerprint }),
     execute: async (id: number) => {
       state.executions.push(id); if (state.phase === "sql") state.change();
-      return { columns: ["NAME", "MRN", "CODE", "LABEL"].map(name => ({ name })),
+      return { columns: ["NAME", "MRN", "CODE", "LABEL"].map(name => ({ name, dataType: "varchar" })),
         rows: state.zeroRows ? [] : [{ NAME: rawName, MRN: rawId, CODE: state.lookupValue, LABEL: "Synthetic option" }], rowCount: state.zeroRows ? 0 : 1, truncated: false, elapsedMs: 1 };
     },
     auditPatient: async (input: { datasetId: number; masked: boolean; rows: ReadonlyArray<Record<string, unknown>> }) => {
@@ -504,4 +504,39 @@ test("manager preview refuses delivery if usage is revoked while executing", () 
   assert.notEqual(response.status, 200);
   assert.equal(f.state.operationStatus, "FAILED");
   assert.deepEqual(f.state.disclosures, []);
+}));
+
+test("approved manager can explicitly save actual preview columns without Describe, including zero rows", () => fixture(async f => {
+  f.state.session.permissions.push("MANAGE_USERS");
+  f.state.policyUnconfirmed=true; f.state.managerPreviewAllowed=true;
+  f.state.candidateFailure=true; f.state.zeroRows=true;
+  const response=await f.request("/preview/run",{datasetId:1,dataSourceId:11,sqlText:f.state.sqlText,expectedDefinitionVersion:version,values:{},saveDisplayColumns:true});
+  assert.equal(response.status,200);
+  const body=await response.json() as any;
+  assert.equal(body.displayColumnsSaved,true);
+  assert.equal(body.result.rowCount,0);
+  assert.deepEqual(f.state.syncedColumns,["NAME","MRN","CODE","LABEL"]);
+  assert.equal(f.state.candidateCalls,0);
+  assert.equal(f.state.operationStatus,"SUCCESS");
+}));
+test("saving preview columns cannot replace existing protected policies or bypass manager permissions", () => fixture(async f => {
+  const body={datasetId:1,dataSourceId:11,sqlText:f.state.sqlText,expectedDefinitionVersion:version,values:{},saveDisplayColumns:true};
+  f.state.session.permissions.push("MANAGE_USERS");
+  assert.equal((await f.request("/preview/run",body)).status,403);
+  f.state.policyUnconfirmed=true;f.state.managerPreviewAllowed=true;f.state.session.permissions=["DESIGN_QUERY","EXECUTE_QUERY"];
+  assert.ok((await f.request("/preview/run",body)).status>=400);
+  assert.deepEqual(f.state.syncedColumns,[]);assert.deepEqual(f.state.executions,[]);
+}));
+test("failed or changed approval prevents preview column writes and successful data delivery", () => fixture(async f => {
+  f.state.session.permissions.push("MANAGE_USERS");
+  f.state.policyUnconfirmed=true;f.state.managerPreviewAllowed=true;
+  const body={datasetId:1,dataSourceId:11,sqlText:f.state.sqlText,expectedDefinitionVersion:version,values:{},saveDisplayColumns:true};
+  f.state.operationFailure=true;
+  assert.ok((await f.request("/preview/run",body)).status>=400);
+  assert.deepEqual(f.state.syncedColumns,[]);
+  f.state.operationFailure=false;f.state.syncFailure=true;
+  const response=await f.request("/preview/run",body);
+  assert.ok(response.status>=400);
+  assert.doesNotMatch(await response.text(),/displayColumnsSaved|SYNTHETIC-AUDIT-ID/);
+  assert.deepEqual(f.state.syncedColumns,[]);
 }));
