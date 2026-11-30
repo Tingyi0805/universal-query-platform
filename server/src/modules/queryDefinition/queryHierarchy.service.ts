@@ -1,6 +1,7 @@
 import {createHash,randomBytes} from "node:crypto";
 import type sql from "mssql";
-import {deliveryReportColumns,QueryDeliveryError} from "./queryDelivery.js";
+import {deliveryReportColumns,QueryDeliveryError,createQueryDelivery} from "./queryDelivery.js";
+import {createManagerApprovedQueryDelivery,defaultManagerApprovedQueryDependencies} from "./queryManagerApprovedDelivery.js";
 import {listDatasetParameters} from "../dataset/parameter.repository.js";
 import {runtimeParameterDefinitions} from "../dataset/parameterSync.js";
 import {typedDrillValue} from "../dashboard/dashboardDrilldown.schema.js";
@@ -22,13 +23,13 @@ export function hierarchyVisibleColumns(c:HierarchyOpen){
  if(!reports.length||reports.some(r=>r.groupOrder!==null||r.aggregateType!=="NONE"))throw new QueryDeliveryError("HIERARCHY_REPORT_REQUIRES_FLAT_COLUMNS");
  return reports.map((r,i)=>({...r,key:`c${i}`,canFilter:"receipt" in c?c.receipt.approval.columns.includes(r.columnName):c.snapshot.policy.rules.some(p=>p.columnName===r.columnName&&p.mode==="NONE")}));
 }
-export function createQueryHierarchyService(deps=hierarchyServiceDependencies){
+export function createQueryHierarchyService(deps=hierarchyServiceDependencies,mode:"JWT"|"PIN"="JWT"){
  const contexts=new Map<string,Context>();const sweep=()=>{for(const [id,c] of contexts)if(c.expires<=deps.now())contexts.delete(id);};
  const timer=setInterval(sweep,10000);timer.unref();
- const requireIdentity=async(identity:HierarchyIdentity,tx?:sql.Transaction)=>{const a=await identity(tx);if(a.pinSession)throw new QueryDeliveryError("PIN_HIERARCHY_NOT_VERIFIED",403);return a;};
+ const requireIdentity=async(identity:HierarchyIdentity,tx?:sql.Transaction)=>{const a=await identity(tx);if(Boolean(a.pinSession)!==(mode==="PIN"))throw new QueryDeliveryError("PIN_HIERARCHY_NOT_VERIFIED",403);return a;};
  async function inspect(node:HierarchyGraph["nodes"][number],graph:HierarchyGraph,identity:HierarchyIdentity,tx?:sql.Transaction){
   await requireIdentity(identity,tx);
-  const c=await (tx?deps.transactionDelivery(tx):deps.delivery).open(node.queryId,"EXECUTE",()=>requireIdentity(identity,tx));await c.revalidate(tx);
+  const c=await (tx?deps.transactionDelivery(tx):deps.delivery).open(node.queryId,"EXECUTE",(t)=>requireIdentity(identity,t??tx));await c.revalidate(tx);
   const columns=hierarchyVisibleColumns(c),clear=new Set(columns.filter(r=>r.canFilter).map(r=>r.columnName));
   for(const field of [...node.orderBy,...graph.edges.filter(e=>e.from===node.id).flatMap(e=>[...e.bindings.map(b=>b.field),...(e.column?[e.column]:[])])])
    if(!clear.has(field))throw new QueryDeliveryError("HIERARCHY_MASKED_OR_HIDDEN_KEY",403);
@@ -46,8 +47,8 @@ export function createQueryHierarchyService(deps=hierarchyServiceDependencies){
   }
   return {graph,states};
  }
- async function validate(root:number,input:unknown,identity:HierarchyIdentity,tx?:sql.Transaction){return (await inspectGraph(root,input,identity,tx)).graph;}
- async function bindingEvidence(root:number,input:unknown,identity:HierarchyIdentity,tx?:sql.Transaction){const x=await inspectGraph(root,input,identity,tx);return Object.fromEntries([...x.states].map(([id,state])=>[id,state.binding]));}
+ async function validate(root:number,input:unknown,identity:HierarchyIdentity,tx?:sql.Transaction){if(mode==="PIN")throw new QueryDeliveryError("FORBIDDEN",403);return (await inspectGraph(root,input,identity,tx)).graph;}
+ async function bindingEvidence(root:number,input:unknown,identity:HierarchyIdentity,tx?:sql.Transaction){if(mode==="PIN")throw new QueryDeliveryError("FORBIDDEN",403);const x=await inspectGraph(root,input,identity,tx);return Object.fromEntries([...x.states].map(([id,state])=>[id,state.binding]));}
  async function check(id:string,c:Context,identity:HierarchyIdentity,tx?:sql.Transaction){
   sweep();if(contexts.get(id)!==c||c.expires<=deps.now())throw new QueryDeliveryError("HIERARCHY_CONTEXT_EXPIRED",410);
   await requireIdentity(identity,tx);const saved=await deps.store.read(c.root);
@@ -125,3 +126,7 @@ export function createQueryHierarchyService(deps=hierarchyServiceDependencies){
  }};
 }
 export const queryHierarchyService=createQueryHierarchyService();
+export const pinQueryHierarchyService=createQueryHierarchyService({...hierarchyServiceDependencies,
+ delivery:createHierarchyApprovalDelivery(createQueryDelivery(),createManagerApprovedQueryDelivery(defaultManagerApprovedQueryDependencies,true)),
+ transactionDelivery:tx=>createHierarchyMetadataDelivery(tx,undefined,undefined,true),
+},"PIN");
