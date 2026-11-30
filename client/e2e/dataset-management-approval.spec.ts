@@ -19,6 +19,8 @@ async function setup(page: Page, options: { manager?: boolean; exists?: boolean;
     queryPublishWrites: 0,
     datasetCreates: [] as any[],
     datasetSaves: [] as any[],
+    savedMaxRows:100,
+    savedSql:"SELECT VALUE FROM synthetic",
     columnDescribeRequests: 0,
     columnSyncWrites: [] as any[],
   };
@@ -33,7 +35,7 @@ async function setup(page: Page, options: { manager?: boolean; exists?: boolean;
   const record = () => ({
     id: 2, code: "SYNTHETIC", name: "合成 Dataset", description: null,
     dataSourceId: 4, dataSourceName: "合成來源", dataSourceType: "SQLSERVER",
-    sqlText: "SELECT VALUE FROM synthetic", maxRows: 100, queryTimeoutSec: null,
+    sqlText: state.savedSql, maxRows: state.savedMaxRows, queryTimeoutSec: null,
     isActive: state.active, isArchived: false,
     archivedAtUtc: null, archivedByUserId: null, parameterNames: [],
   });
@@ -108,8 +110,10 @@ async function setup(page: Page, options: { manager?: boolean; exists?: boolean;
       await route.fulfill({ json: { dataset: record() } }); return;
     }
     if (p === "/api/datasets/2" && method === "PUT") {
-      state.datasetSaves.push(req.postDataJSON());
-      await route.fulfill({ json: { status: "OK", parameterNames: [] } }); return;
+      const body=req.postDataJSON();state.datasetSaves.push(body);
+      if(body.sqlText!==state.savedSql||body.maxRows!==state.savedMaxRows)state.active=false;
+      state.savedSql=body.sqlText;state.savedMaxRows=body.maxRows;
+      await route.fulfill({ json: { status: "OK", parameterNames: [],dataset:record() } }); return;
     }
     if (p === "/api/datasets" && method === "GET") {
       await route.fulfill({ json: {
@@ -278,4 +282,26 @@ test("manager explicitly approves and revokes public playback without a field ed
   expect(state.playbackWrites[1].approve).toBe(false);
   expect(state.usageWrites).toHaveLength(0);
   expect(state.publicPolicyWrites).toBe(0);
+});
+
+test("maximum row change blocks unsaved approval then automatically disables after save", async ({page})=>{
+ const {state,panel}=await setup(page,{active:true});
+ await page.getByLabel("最大筆數",{exact:true}).fill("200");
+ await expect(panel.getByRole("button",{name:"停止使用",exact:true})).toBeDisabled();
+ await page.getByRole("button",{name:"儲存 Dataset",exact:true}).click();
+ await expect(panel.getByRole("button",{name:"核准使用（啟用）",exact:true})).toBeEnabled();
+ await expect(panel).toContainText("已停用（待管理者核准）");
+ expect(state.active).toBe(false);
+ page.on("dialog",d=>d.accept());
+ await panel.getByRole("button",{name:"核准使用（啟用）",exact:true}).click();
+ await expect(panel.getByRole("button",{name:"停止使用",exact:true})).toBeVisible();
+ expect(state.active).toBe(true);
+ expect(state.playbackWrites).toEqual([]);
+});
+test("unchanged Dataset save preserves enabled status without approval write",async({page})=>{
+ const {state,panel}=await setup(page,{active:true});
+ await page.getByRole("button",{name:"儲存 Dataset",exact:true}).click();
+ await expect(page.getByText("Dataset 已儲存，使用核准維持不變。")).toBeVisible();
+ await expect(panel.getByRole("button",{name:"停止使用",exact:true})).toBeVisible();
+ expect(state.active).toBe(true);expect(state.usageWrites).toEqual([]);
 });
