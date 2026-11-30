@@ -448,12 +448,18 @@ export function DatasetDesignerPage() {
     } finally { setColumnSyncBusy(false); }
   }
 
-  async function runPreview() {
+  async function runPreview(saveDisplayColumns = false) {
     if (!hasPermission("DESIGN_QUERY") || !hasPermission("EXECUTE_QUERY")) {
       setError("預覽需要 DESIGN_QUERY 與 EXECUTE_QUERY 權限，請聯絡管理者。"); return;
     }
     if (!form.id || form.sqlText !== savedSql || form.dataSourceId !== savedDataSourceId) {
       setError("請先儲存 Dataset；SQL／資料來源有修改時，須儲存後才可預覽。"); return;
+    }
+    if (definitionDirty) {
+      setError("請先儲存 Dataset 的變更，再由管理者核准使用。"); return;
+    }
+    if (saveDisplayColumns && (!form.isActive || !hasPermission("MANAGE_USERS"))) {
+      setError("請由管理者核准並啟用 Dataset 後，再預覽及儲存欄位。"); return;
     }
     if (form.id && (previewParametersLoading || previewParameterError)) {
       setError("參數設定尚未成功載入，請先重試讀取再執行預覽。");
@@ -494,6 +500,7 @@ export function DatasetDesignerPage() {
       const response = await apiRequest<{
         result: QueryResult;
         parameterNames: string[];
+        displayColumnsSaved?: boolean;
       }>("/datasets/preview/run", {
         method: "POST",
         body: JSON.stringify({
@@ -503,13 +510,15 @@ export function DatasetDesignerPage() {
           maxRows: Math.min(Number(form.maxRows), 10000),
           queryTimeoutSec: form.queryTimeoutSec === "" ? null : Number(form.queryTimeoutSec),
           expectedDefinitionVersion: context.definitionVersion,
+          ...(saveDisplayColumns ? {saveDisplayColumns:true} : {}),
           ...(form.id ? { datasetId: form.id } : {}),
         }),
       }, accessToken);
 
       if (currentForm.current !== form) throw new Error("編輯內容已變更，預覽結果已捨棄。請儲存並重新確認後再預覽。");
+      if (saveDisplayColumns && response.displayColumnsSaved !== true) throw new Error("欄位尚未確認儲存，請重新確認版本。");
       setPreview(response.result);
-      setNotice(`預覽完成：${response.result.rowCount} 筆，${response.result.elapsedMs} ms${response.result.truncated ? "（結果已截斷）" : ""}`);
+      setNotice(`${response.displayColumnsSaved ? "已儲存實際欄位清單；" : ""}預覽完成：${response.result.rowCount} 筆，${response.result.elapsedMs} ms${response.result.truncated ? "（結果已截斷）" : ""}`);
     } catch (e) {
       setError(e instanceof Error ? e.message : "查詢預覽失敗。");
     } finally {
@@ -762,7 +771,8 @@ export function DatasetDesignerPage() {
             </div>
 
             <section className="preview-panel" aria-label="SQL 欄位候選預覽">
-              <h3>SQL 欄位候選預覽（不讀取資料列）</h3>
+              <h3>SQL 欄位候選預覽（選用，不讀取資料列）</h3>
+              <p>一般流程：儲存 Dataset → 管理者核准啟用 → 預覽並儲存欄位。下方 Metadata Describe 為選用工具，不是必要步驟。</p>
               <p>支援已儲存且可安全描述的 SQL Server／Oracle SELECT 與標量參數；MULTISELECT 缺少固定長度契約時拒絕。此處僅提供尚未認證的候選欄位描述，不會讀取資料列，也不會建立可信分類或解除預覽限制；資料預覽與播放仍需完成安全確認。</p>
               <button type="button" disabled={busy || columnCandidateBusy || !form.id || form.isArchived}
                 onClick={() => void describeColumns()}>{columnCandidateBusy ? "讀取欄位中…" : "取得 SQL 欄位名稱及型別"}</button>
@@ -794,6 +804,10 @@ export function DatasetDesignerPage() {
                   <button className="secondary-button" disabled={busy} type="button" onClick={() => void runPreview()}>
                     執行預覽
                   </button>
+                  {form.id && hasPermission("MANAGE_USERS") && <button className="secondary-button"
+                    disabled={busy || !form.isActive || definitionDirty} type="button" onClick={() => void runPreview(true)}>
+                    預覽並儲存欄位
+                  </button>}
                   {form.id && (
                     <button className="secondary-button" disabled={busy} type="button" onClick={() => void archiveSelected()}>
                       封存
