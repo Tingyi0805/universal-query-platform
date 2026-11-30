@@ -5,12 +5,13 @@ import { getPlatformDbPool } from "../../config/database.js";
 import { getTokenSessionState } from "./auth.repository.js";
 import { matchesDeviceSecret } from "./workstationCredential.service.js";
 import { parseOpaqueToken, pinSessionHash } from "./workstationCookies.js";
+import {readPinSessionPolicy} from "./workstationSessionPolicy.repository.js";
 
 export const pinIdleSeconds = 180;
 export const pinAbsoluteSeconds = 8 * 60 * 60;
 export type WorkstationBinding = { workstationId: number; credentialVersion: number; generation: string };
 export type PinActor = WorkstationBinding & { sessionId: string; userId: number; username: string; displayName: string;
-  tokenVersion: number; pinVersion: number; permissions: string[]; authMethod: "PIN" };
+  tokenVersion: number; pinVersion: number; permissions: string[]; authMethod: "PIN"; idleSeconds?:number };
 export const allowedWorkstationUserSql = `(EXISTS (SELECT 1 FROM uqp.SharedWorkstationUser wu
   WHERE wu.WorkstationId=w.Id AND wu.UserId=u.Id AND wu.IsAllowed=1)
   OR EXISTS (SELECT 1 FROM uqp.SharedWorkstationAudience wa
@@ -68,7 +69,8 @@ export function createWorkstationSessions(deps = defaults) {
       : `missing:${createHash("sha256").update(username.trim().normalize("NFKC").toLowerCase()).digest("hex")}`;
   }
   async function expire(binding: WorkstationBinding, tx: sql.Transaction): Promise<number[]> {
-    const result = await (await request(tx)).input("id", sql.BigInt, binding.workstationId).input("idleSeconds", sql.Int, pinIdleSeconds).query(`
+    const policy=await readPinSessionPolicy(await request(tx));
+    const result = await (await request(tx)).input("id", sql.BigInt, binding.workstationId).input("idleSeconds", sql.Int, policy.idleSeconds).query(`
       UPDATE uqp.SharedWorkstationSession SET RevokedAtUtc=SYSUTCDATETIME()
         OUTPUT INSERTED.UserId
       WHERE WorkstationId=@id AND RevokedAtUtc IS NULL AND AuthMethod=N'PIN'
@@ -79,10 +81,11 @@ export function createWorkstationSessions(deps = defaults) {
     user: { Id: number; TokenVersion: number; PinVersion: number }, tx: sql.Transaction) {
     const parsed = parseOpaqueToken(token);
     if (!parsed) throw new Error("PIN_SESSION_INVALID");
+    const policy=await readPinSessionPolicy(await request(tx));
     await (await request(tx)).input("id", sql.UniqueIdentifier, parsed.id).input("workstationId", sql.BigInt, binding.workstationId)
       .input("userId", sql.BigInt, user.Id).input("hash", sql.VarBinary(32), pinSessionHash(token, credentialValue, binding.credentialVersion, binding.generation))
       .input("tokenVersion", sql.Int, user.TokenVersion).input("pinVersion", sql.Int, user.PinVersion)
-      .input("absoluteSeconds", sql.Int, pinAbsoluteSeconds).query(`
+      .input("absoluteSeconds", sql.Int, policy.absoluteSeconds).query(`
       INSERT INTO uqp.SharedWorkstationSession (Id,WorkstationId,UserId,SessionSecretHash,AuthMethod,
         AuthenticatedAtUtc,LastActivityAtUtc,ExpiresAtUtc,TokenVersion,PinVersion)
       VALUES (@id,@workstationId,@userId,@hash,N'PIN',SYSUTCDATETIME(),SYSUTCDATETIME(),
@@ -96,8 +99,9 @@ export function createWorkstationSessions(deps = defaults) {
     if (!parsed) return null;
     const binding = await credential(credentialValue, tx);
     if (!binding) return null;
+    const policy=await readPinSessionPolicy(await request(tx));
     const result = await (await request(tx)).input("id", sql.UniqueIdentifier, parsed.id)
-      .input("workstationId", sql.BigInt, binding.workstationId).input("idleSeconds", sql.Int, pinIdleSeconds).query(`
+      .input("workstationId", sql.BigInt, binding.workstationId).input("idleSeconds", sql.Int, policy.idleSeconds).query(`
       SELECT s.SessionSecretHash,s.UserId,s.TokenVersion,s.PinVersion,u.Username,u.DisplayName
       FROM uqp.SharedWorkstationSession s
       JOIN uqp.SharedWorkstation w ON w.Id=s.WorkstationId
@@ -113,12 +117,12 @@ export function createWorkstationSessions(deps = defaults) {
     const live = await deps.userState(Number(row.UserId), tx);
     if (!live?.isActive || live.tokenVersion !== Number(row.TokenVersion)) return null;
     return { ...binding, sessionId: parsed.id, userId: Number(row.UserId), username: String(row.Username), displayName: String(row.DisplayName),
-      tokenVersion: Number(row.TokenVersion), pinVersion: Number(row.PinVersion), permissions: live.permissions.filter(p => ["VIEW_QUERY", "EXECUTE_QUERY"].includes(p)), authMethod: "PIN" };
+      tokenVersion: Number(row.TokenVersion), pinVersion: Number(row.PinVersion), permissions: live.permissions.filter(p => ["VIEW_QUERY", "EXECUTE_QUERY"].includes(p)), authMethod: "PIN",idleSeconds:policy.idleSeconds };
   }
   async function touch(token: string, credentialValue: string, tx: sql.Transaction) {
     const actor = await read(token, credentialValue, tx);
     if (!actor) return null;
-    const result = await (await request(tx)).input("id", sql.UniqueIdentifier, actor.sessionId).input("idleSeconds", sql.Int, pinIdleSeconds).query(`
+    const result = await (await request(tx)).input("id", sql.UniqueIdentifier, actor.sessionId).input("idleSeconds", sql.Int, actor.idleSeconds??pinIdleSeconds).query(`
       UPDATE uqp.SharedWorkstationSession SET LastActivityAtUtc=SYSUTCDATETIME()
       WHERE Id=@id AND RevokedAtUtc IS NULL AND ExpiresAtUtc>SYSUTCDATETIME()
         AND LastActivityAtUtc>DATEADD(SECOND,-@idleSeconds,SYSUTCDATETIME());`);
