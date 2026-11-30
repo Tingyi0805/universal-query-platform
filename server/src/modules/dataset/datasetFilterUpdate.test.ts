@@ -8,7 +8,7 @@ import type { DatasetInput } from "./dataset.types.js";
 const base = 'SELECT A.NAME AS NAME, A.MRN AS MRN FROM SYNTHETIC_OPERATIONS A';
 const filtered = `${base} WHERE A.APP_DATE BETWEEN {{S_DATE}} AND {{EXAM_DATE}}`;
 function fixture() {
-  const original = { SqlText: base, DataSourceId: 3, IsArchived: false,
+  const original = { SqlText: base, DataSourceId: 3, Name: "Synthetic", Description: null as string | null, MaxRows: 100, QueryTimeoutSec: 10, IsActive: true, IsArchived: false,
     rules: [{ ColumnName: "NAME", SensitivityType: "NAME", DeviceMaskMode: "FULL" }], policyVersion: 7,
     approvals: { PRIMARY: "unchanged", EXTRA: "unchanged" }, parameters: { WARD: "unchanged" },
     versions: [1], metadata: { hash: "old-proof" } as object | null, published: true, audits: [] as object[] };
@@ -43,6 +43,9 @@ function fixture() {
         if (text.includes("LookupDatasetId=@id")) { assert.match(text, /HOLDLOCK/); fail("lookups"); return { recordset: state.lookups ? [{ DatasetId: 9 }] : [] }; }
         if (text.includes("UPDATE uqp.Dataset")) {
           fail("update"); state.staged.SqlText = String(values.sqlText); state.staged.DataSourceId = Number(values.dataSourceId);
+          state.staged.Name = String(values.name); state.staged.Description = values.description as string | null;
+          state.staged.MaxRows = Number(values.maxRows); state.staged.QueryTimeoutSec = Number(values.queryTimeoutSec);
+          if (values.definitionChanged) state.staged.IsActive = false;
           return { recordset: [{ Affected: 1 }] };
         }
         if (text.includes("UPDATE uqp.QueryDefinition")) { fail("unpublish"); state.staged.published = false; return { recordset: [] }; }
@@ -132,9 +135,18 @@ test("database concurrency conflict is preserved and cannot commit a success aud
   const f = fixture(); f.state.failure = "update"; f.state.deadlock = true;
   await assert.rejects(f.save(), (e: any) => e.number === 1205); assert.equal(f.state.saved.audits.length, 0);
 });
-test("unchanged SQL display edit preserves prior behavior", async () => {
-  const f = fixture(); f.input.sqlText = base; await f.save();
-  assert.equal(f.state.invalidations, 0); assert.equal(f.state.saved.audits.length, 0); assert.equal(f.state.snapshots, 1);
+test("exact no-op preserves approved Dataset, publications and version", async () => {
+  const f = fixture(); f.input.sqlText = base; const before = structuredClone(f.state.saved); await f.save();
+  assert.deepEqual(f.state.saved, before); assert.equal(f.state.invalidations, 0); assert.equal(f.state.snapshots, 0);
+});
+for (const change of ["maxRows","queryTimeoutSec","name"] as const) test(`changed ${change} deactivates Dataset without SQL lineage changes`, async () => {
+  const f = fixture(); f.input.sqlText = base;
+  if (change === "maxRows") f.input.maxRows++;
+  else if (change === "queryTimeoutSec") f.input.queryTimeoutSec = 20;
+  else f.input.name = "Synthetic renamed";
+  await f.save();
+  assert.equal(f.state.saved.IsActive, false); assert.equal(f.state.saved.published, false);
+  assert.equal(f.state.invalidations, 0); assert.equal(f.state.snapshots, 1);
 });
 test("without sensitivity rules, existing general SQL editing stays available", async () => {
   const f = fixture(); f.state.saved.rules = []; f.input.sqlText = "SELECT 1 AS SYNTHETIC"; await f.save();
