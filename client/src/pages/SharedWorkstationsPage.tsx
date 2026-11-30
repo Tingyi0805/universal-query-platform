@@ -20,6 +20,7 @@ type Workstation = {
   purposeCode: "SHARED_QUERY" | "DASHBOARD";
   sortOrder: number;
   isActive: boolean;
+  pinLoginEnabled?:boolean;
   retiredAtUtc: string | null;
   credentialVersion: number;
 };
@@ -74,6 +75,9 @@ export function SharedWorkstationsPage() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [pairing,setPairing]=useState<{id:number;token:string}|null>(null);
+  const pairingEpoch=useRef(0);
+  useEffect(()=>{const clear=()=>{pairingEpoch.current++;setPairing(null);};clear();window.addEventListener("uqp-interactive-clear",clear);window.addEventListener("pagehide",clear);return()=>{pairingEpoch.current++;window.removeEventListener("uqp-interactive-clear",clear);window.removeEventListener("pagehide",clear);};},[accessToken,selected]);
   const [copyId, setCopyId] = useState("");
   const [deviceId, setDeviceId] = useState("");
   const [devices, setDevices] = useState<
@@ -170,6 +174,7 @@ export function SharedWorkstationsPage() {
   }, [selected, ready, effectivePage, effectiveSearch, accessToken, items]);
   async function select(w: Workstation) {
     const sequence = ++selection.current;
+    pairingEpoch.current++;setPairing(null);
     setSelected(w.id);
     setGrantLoading(true);
     setGrantReady(false);
@@ -235,6 +240,7 @@ export function SharedWorkstationsPage() {
     success: string,
   ) {
     setBusy(true);
+    pairingEpoch.current++;setPairing(null);
     setError("");
     setNotice("");
     try {
@@ -264,6 +270,16 @@ export function SharedWorkstationsPage() {
     } finally {
       setBusy(false);
     }
+  }
+  async function issuePairing(){
+    if(!item||!item.pinLoginEnabled||busy||!grantReady)return;
+    const id=item.id,seq=++pairingEpoch.current;
+    if(!window.confirm("核發一次性顯示的工作站配對憑證？請僅於授權裝置上輸入，勿傳送給其他人。"))return;
+    setBusy(true);setPairing(null);setError("");setNotice("");
+    try{
+      const issued=await apiRequest<{credentialId:string;secret:string}>(`/admin/shared-workstations/${id}/credentials`,{method:"POST"},accessToken,()=>seq===pairingEpoch.current);
+      if(seq===pairingEpoch.current)setPairing({id,token:`${issued.credentialId}.${issued.secret}`});
+    }catch(e){if(seq===pairingEpoch.current)setError(e instanceof Error?e.message:"憑證核發失敗。");}finally{setBusy(false);}
   }
   function toggle(
     key: "userIds" | "departmentIds" | "groupIds",
@@ -338,7 +354,7 @@ export function SharedWorkstationsPage() {
       <div className="page-toolbar">
         <div>
           <h1>工作站管理</h1>
-          <p>授權名單不會增加員工的角色權限。工作站 PIN 登入仍未啟用。</p>
+          <p>授權名單不會增加員工的角色權限。共用查詢工作站須獨立核准啟用 PIN。</p>
         </div>
         <Link to="/" className="secondary-button link-button">
           返回首頁
@@ -581,6 +597,18 @@ export function SharedWorkstationsPage() {
               刪除未使用工作站
             </button>
           </div>
+          {ready&&item.purposeCode==="SHARED_QUERY"&&!item.retiredAtUtc&&<section aria-label="共用工作站 PIN 登入">
+            <h3>共用工作站 PIN 登入</h3>
+            <p>狀態：{item.pinLoginEnabled?"已啟用":"停用"}。請先儲存員工授權，再核准 PIN 登入；修改授權會撤銷舊憑證及 Session。</p>
+            <div className="touch-actions">
+              <button type="button" disabled={!grantReady||busy||(!item.isActive&&!item.pinLoginEnabled)} onClick={()=>{
+                if(window.confirm("變更 PIN 登入狀態會撤銷舊配對憑證與 Session，確定繼續？"))void action(`/admin/shared-workstations/${item.id}/pin-access`,"PUT",{enabled:!item.pinLoginEnabled,expectedVersion:grants.expectedVersion},"工作站 PIN 登入設定已更新。");
+              }}>{item.pinLoginEnabled?"停用 PIN 登入":"核准啟用 PIN 登入"}</button>
+              <button type="button" disabled={!grantReady||busy||!item.pinLoginEnabled} onClick={()=>void issuePairing()}>核發工作站配對憑證</button>
+            </div>
+            {pairing?.id===item.id&&<div role="status"><label>工作站配對憑證（僅此次顯示）<input readOnly value={pairing.token} autoComplete="off" spellCheck={false}/></label>
+              <p>在核准裝置的 /workstation 入口完成配對，之後清除此畫面。</p><button type="button" onClick={()=>setPairing(null)}>清除配對憑證</button></div>}
+          </section>}
           {grantLoading ? (
             <p>授權載入中…</p>
           ) : (
