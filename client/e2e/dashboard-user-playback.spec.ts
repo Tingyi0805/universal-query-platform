@@ -91,7 +91,7 @@ test("server-proven JWT expiry clears data without waiting for a page request", 
 test("snapshot deadlines clear primary and supplemental data while replacement SQL response is pending",async({page})=>{
   const state=await setup(page);await shown(page);state.holdFresh=true;
   try {await page.clock.runFor(30000);await empty(page);expect(state.legacy).toBe(0);}
-  finally{state.holdFresh=false;state.releaseFresh();}
+  finally{state.holdFresh=false;state.releaseFresh();await page.context().unrouteAll({behavior:"wait"});}
 });
 
 test("background transition clears all patient data before browser timers can freeze",async({page})=>{
