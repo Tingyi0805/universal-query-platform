@@ -26,7 +26,7 @@ const savedSchema = z.object(valuesSchema).strict();
 const rawSchema = savedSchema.extend({ expectedDefinitionVersion: z.string().regex(/^[0-9a-f]{16}$/) });
 const candidateSchema = z.object({ ...valuesSchema, datasetId: idSchema.optional(), dataSourceId: idSchema,
   sqlText: z.string().min(1).max(200000), expectedDefinitionVersion: z.string().optional(),
-  queryTimeoutSec: z.number().int().min(1).max(300).nullable().optional() }).strict();
+  queryTimeoutSec: z.number().int().min(1).max(3600).nullable().optional(), saveDisplayColumns: z.literal(true).optional() }).strict();
 
 export function createDatasetDataRouter(deps = defaultDatasetDataRouteDependencies) {
   const router = Router();
@@ -35,8 +35,9 @@ export function createDatasetDataRouter(deps = defaultDatasetDataRouteDependenci
   type Validation = { revalidate: (transaction?: sql.Transaction) => Promise<void> };
 
   async function audited(req: Request, res: Response, context: Validation, datasetId: number, eventType: string,
-    parameters: Record<string, unknown>, run: () => Promise<{ payload: unknown; rowCount: number }>) {
+    parameters: Record<string, unknown>, run: () => Promise<{ payload: unknown; rowCount: number; afterAudit?: () => Promise<void> }>) {
     let auditId: number | null = null;
+    let finalized = false;
     const started = Date.now();
     try {
       const actor = await deps.identity(req.headers.authorization);
@@ -44,13 +45,15 @@ export function createDatasetDataRouter(deps = defaultDatasetDataRouteDependenci
         ipAddress: getClientIp(req), userAgent: req.get("user-agent") ?? null });
       if (!Number.isSafeInteger(auditId) || Number(auditId) <= 0) throw new QueryDeliveryError("DELIVERY_AUDIT_REQUIRED", 503);
       await context.revalidate();
-      const { payload, rowCount } = await run();
+      const { payload, rowCount, afterAudit } = await run();
       const json = JSON.stringify(payload);
       await context.revalidate();
       await deps.finalizeDeliveryAudit(auditId, { rowCount, durationMs: Date.now() - started }, context.revalidate);
+      finalized = true;
+      if (afterAudit) { await afterAudit(); await context.revalidate(); }
       res.type("json").send(json);
     } catch (error) {
-      if (auditId) await deps.completeAuditFailure(auditId, { errorCode: safeAuditErrorCode(error), durationMs: Date.now() - started }).catch(() => undefined);
+      if (auditId && !finalized) await deps.completeAuditFailure(auditId, { errorCode: safeAuditErrorCode(error), durationMs: Date.now() - started }).catch(() => undefined);
       throw error;
     }
   }
@@ -151,11 +154,35 @@ export function createDatasetDataRouter(deps = defaultDatasetDataRouteDependenci
     try {
       const input = candidateSchema.parse(req.body);
       const context = await preparePreview(input, identity(req));
+      if (input.saveDisplayColumns && (context.snapshot.policy !== null ||
+          !context.actor.permissions.includes("MANAGE_USERS") || context.actor.pinSession)) {
+        throw new QueryDeliveryError("FORBIDDEN", 403);
+      }
       await audited(req, res, context, context.dataset.id, "DATASET_DESIGN_PREVIEW", {
         purpose: context.purpose, definitionVersion: context.snapshot.definitionVersion,
         sensitivityVersion: context.snapshot.sensitivityVersion, patientAuditVersion: context.snapshot.patientAuditVersion,
       }, async () => {
         const result = await deps.delivery.execute(context, input.values, input.maxRows);
+        if (input.saveDisplayColumns && context.snapshot.policy === null) {
+          const columns = result.result.columns;
+          const approval = context.snapshot.managerApproval;
+          // Only actual source result metadata from the approved, audited
+          // execution may be persisted. No user-supplied column names/types.
+          return {
+            payload: { ...result, parameterNames: extractParameterNames(context.dataset.sqlText), displayColumnsSaved: true },
+            rowCount: result.result.rowCount,
+            afterAudit: async () => {
+              await deps.syncColumns(context.dataset.id, columns, {
+                dataSourceId: context.dataset.dataSourceId,
+                definitionVersion: context.snapshot.definitionVersion,
+                configurationVersion: approval.sourceConfigurationVersion,
+                userId: context.actor.userId,
+                reauthorize: context.revalidate,
+                revalidateParameters: context.revalidate,
+              });
+            },
+          };
+        }
         return { payload: { ...result, parameterNames: extractParameterNames(context.dataset.sqlText) }, rowCount: result.result.rowCount };
       });
     } catch (error) { next(error); }
