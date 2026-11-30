@@ -1,6 +1,10 @@
 import { devicePendingInvalidationClause } from "../dashboard/dashboardDeviceCredentialWriters.js";
 import sql from "mssql";
 import { getPlatformDbPool } from "../../config/database.js";
+import { env } from "../../config/env.js";
+import { parsePinPepper } from "../auth/pinVerifier.js";
+import { workstationPinSchemaSql } from "../auth/workstationPinSchema.js";
+import { allowedWorkstationUserSql } from "../auth/workstationSession.repository.js";
 import { listSharedWorkstations } from "./sharedWorkstation.repository.js";
 import {
   canDeleteUnusedWorkstation,
@@ -11,6 +15,7 @@ export type ManagementDeps = {
   transaction: (pool: sql.ConnectionPool) => sql.Transaction;
   request: (tx: sql.Transaction) => sql.Request;
   legacyList: typeof listSharedWorkstations;
+  pinRuntimeReady?: () => boolean;
 };
 const readinessSql = `SELECT CASE WHEN COL_LENGTH('uqp.SharedWorkstation','RetiredAtUtc') IS NOT NULL
  AND COL_LENGTH('uqp.SharedWorkstation','PurposeCode') IS NOT NULL
@@ -200,6 +205,38 @@ export function createWorkstationManagementRepository(deps: ManagementDeps) {
       });
     });
   }
+  async function setPinEnabled(id:number,input:{enabled:boolean;expectedVersion:number},actor:number){
+    return transaction(async tx=>{
+      const old=await workstation(tx,id,input.expectedVersion);
+      const admin=await deps.request(tx).input("actor",sql.BigInt,actor).query(`
+        SELECT u.Id FROM uqp.AppUser u WITH(HOLDLOCK)
+        WHERE u.Id=@actor AND u.IsActive=1 AND EXISTS(
+          SELECT 1 FROM uqp.UserRole ur WITH(HOLDLOCK)
+          JOIN uqp.Role r WITH(HOLDLOCK) ON r.Id=ur.RoleId
+          WHERE ur.UserId=u.Id AND r.Code=N'SYSTEM_ADMIN' AND r.IsActive=1)
+      `);
+      if(admin.recordset.length!==1)throw Error("WORKSTATION_PIN_ADMIN_REQUIRED");
+      if(input.enabled){
+        if(!old.IsActive||old.PurposeCode!=="SHARED_QUERY")throw Error("WORKSTATION_PURPOSE_INVALID");
+        if(!deps.pinRuntimeReady?.())throw Error("WORKSTATION_PIN_RUNTIME_REQUIRED");
+        try{await deps.request(tx).query(workstationPinSchemaSql);}
+        catch{throw Error("WORKSTATION_PIN_SCHEMA_REQUIRED");}
+        const eligible=await deps.request(tx).input("id",sql.BigInt,id).query(`
+          SELECT TOP(1) u.Id FROM uqp.AppUser u WITH(HOLDLOCK)
+          JOIN uqp.SharedWorkstation w WITH(HOLDLOCK) ON w.Id=@id
+          WHERE u.IsActive=1 AND u.AuthProvider=N'LOCAL' AND ${allowedWorkstationUserSql}
+        `);
+        if(eligible.recordset.length!==1)throw Error("WORKSTATION_PIN_AUDIENCE_REQUIRED");
+      }
+      if(Boolean(old.PinLoginEnabled)===input.enabled)return;
+      // Changing the PIN flag must invalidate old opaque credentials and all
+      // sessions, including when re-enabling a previously disabled workstation.
+      await invalidate(tx,id,false);
+      if(input.enabled)await deps.request(tx).input("id",sql.BigInt,id)
+        .query("UPDATE uqp.SharedWorkstation SET PinLoginEnabled=1,UpdatedAtUtc=SYSUTCDATETIME() WHERE Id=@id");
+      await audit(tx,actor,"WORKSTATION_PIN_ACCESS_CHANGED",{workstationId:id,enabled:input.enabled});
+    });
+  }
   async function retire(id: number, version: number, actor: number) {
     return transaction(async (tx) => {
       await workstation(tx, id, version);
@@ -278,7 +315,7 @@ export function createWorkstationManagementRepository(deps: ManagementDeps) {
       expectedVersion: Number(row.CredentialVersion),
       workstation: { id:Number(row.Id),workstationCode:String(row.WorkstationCode),displayName:String(row.DisplayName),
         platformCode:String(row.PlatformCode),purposeCode:row.PurposeCode,sortOrder:Number(row.SortOrder),
-        isActive:Boolean(row.IsActive),retiredAtUtc:row.RetiredAtUtc??null,credentialVersion:Number(row.CredentialVersion) },
+        isActive:Boolean(row.IsActive),pinLoginEnabled:Boolean(row.PinLoginEnabled),retiredAtUtc:row.RetiredAtUtc??null,credentialVersion:Number(row.CredentialVersion) },
     };
   }
   async function saveGrants(
@@ -587,6 +624,7 @@ export function createWorkstationManagementRepository(deps: ManagementDeps) {
     list,
     create,
     metadata,
+    setPinEnabled,
     retire,
     removeUnused,
     grants,
@@ -604,4 +642,5 @@ export const workstationManagement = createWorkstationManagementRepository({
   transaction: (p) => new sql.Transaction(p),
   request: (tx) => new sql.Request(tx),
   legacyList: listSharedWorkstations,
+  pinRuntimeReady:()=>{try{const origin=new URL(env.WORKSTATION_PIN_ORIGIN??"");parsePinPepper(env.WORKSTATION_PIN_PEPPER_ID,env.WORKSTATION_PIN_PEPPER);return env.WORKSTATION_PIN_RUNTIME&&origin.protocol==="https:"&&origin.origin===env.WORKSTATION_PIN_ORIGIN;}catch{return false;}},
 });
