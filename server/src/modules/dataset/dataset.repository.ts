@@ -108,14 +108,27 @@ export const createDatasetUpdater = (deps = {
     // policy and dependents. A stale client cannot supply its own "before" proof.
     let filterProof: ReturnType<typeof proveDatasetFilterChange> = null;
     const existing = await deps.createRequest(tx).input("id", sql.BigInt, id)
-      .query("SELECT SqlText, DataSourceId, IsArchived FROM uqp.Dataset WITH (UPDLOCK, HOLDLOCK) WHERE Id=@id");
+      .query("SELECT SqlText, DataSourceId, Name, Description, MaxRows, QueryTimeoutSec, IsActive, IsArchived FROM uqp.Dataset WITH (UPDLOCK, HOLDLOCK) WHERE Id=@id");
     if (!existing.recordset.length) throw new Error("DATASET_NOT_FOUND");
     if (existing.recordset[0].IsArchived) throw new Error("DATASET_ARCHIVED");
     // Approval of one SQL definition cannot authorize a different SQL or source.
     // Derive this decision from the locked database row, never from the client.
-    const definitionChanged = String(existing.recordset[0].SqlText) !== input.sqlText ||
-      Number(existing.recordset[0].DataSourceId) !== input.dataSourceId;
-    if (definitionChanged) {
+    const previous = existing.recordset[0];
+    const sqlChanged = String(previous.SqlText) !== input.sqlText ||
+      Number(previous.DataSourceId) !== input.dataSourceId;
+    const executionChanged = sqlChanged || Number(previous.MaxRows) !== input.maxRows ||
+      (previous.QueryTimeoutSec == null ? null : Number(previous.QueryTimeoutSec)) !== input.queryTimeoutSec;
+    const presentationChanged = String(previous.Name) !== input.name ||
+      (previous.Description == null ? null : String(previous.Description)) !== input.description;
+    if (!executionChanged && !presentationChanged) {
+      await tx.commit();
+      return;
+    }
+    // Every physical definition update advances SQL Server ROWVERSION. Until
+    // presentation metadata has its own revision, revoke rather than renew an
+    // existing approval implicitly. No-op saves above leave all evidence intact.
+    const definitionChanged = executionChanged || presentationChanged;
+    if (sqlChanged) {
       const protectedRules = await deps.createRequest(tx).input("id", sql.BigInt, id)
         .query("SELECT ColumnName FROM uqp.DatasetSensitiveColumn WITH (HOLDLOCK) WHERE DatasetId=@id");
       if (protectedRules.recordset.length) {
@@ -197,7 +210,10 @@ export const createDatasetUpdater = (deps = {
             PublishedAtUtc=NULL,
             PublishedByUserId=NULL,
             UpdatedAtUtc=SYSUTCDATETIME()
-        WHERE DatasetId=@datasetId AND IsPublished=1
+        WHERE IsPublished=1 AND (DatasetId=@datasetId OR EXISTS (
+          SELECT 1 FROM uqp.DatasetParameter p
+          WHERE p.DatasetId=uqp.QueryDefinition.DatasetId AND p.LookupDatasetId=@datasetId
+        ))
       `);
 
     if (filterProof) await deps.audit({ eventType: "DATASET_SQL_FILTER_UPDATED", userId, datasetId: id,
