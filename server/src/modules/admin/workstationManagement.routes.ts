@@ -46,6 +46,10 @@ const expected = new Set([
   "AUDIENCE_NOT_FOUND",
   "AUDIENCE_VERSION_STALE",
   "WORKSTATION_SCHEMA_REQUIRED",
+  "WORKSTATION_PIN_ADMIN_REQUIRED",
+  "WORKSTATION_PIN_RUNTIME_REQUIRED",
+  "WORKSTATION_PIN_SCHEMA_REQUIRED",
+  "WORKSTATION_PIN_AUDIENCE_REQUIRED",
   "PLATFORM_DB_NOT_CONFIGURED",
 ]);
 export function createWorkstationManagementRouter(
@@ -79,7 +83,7 @@ export function createWorkstationManagementRouter(
         if (expected.has(code)) {
           res
             .status(
-              code.endsWith("NOT_FOUND")
+              code==="WORKSTATION_PIN_ADMIN_REQUIRED"?403:code.endsWith("NOT_FOUND")
                 ? 404
                 : code.endsWith("NOT_CONFIGURED") ||
                     code.endsWith("SCHEMA_REQUIRED")
@@ -92,7 +96,7 @@ export function createWorkstationManagementRouter(
                 message:
                   code === "WORKSTATION_SCHEMA_REQUIRED"
                     ? "新工作站管理需要 916 Schema；請先在隔離環境完成驗證，勿在共用資料庫執行。"
-                    : "操作未套用，請重新載入並確認工作站狀態及授權。",
+                    : code==="WORKSTATION_PIN_RUNTIME_REQUIRED"?"請先由系統管理者確認伺服器 PIN Runtime、HTTPS 網址與安全金鑰設定。":code==="WORKSTATION_PIN_SCHEMA_REQUIRED"?"PIN Runtime 資料庫架構尚未確認（927）。":code==="WORKSTATION_PIN_AUDIENCE_REQUIRED"?"請先設定至少一位有效本機帳號的工作站授權。":"操作未套用，請重新載入並確認工作站狀態及授權。",
                 requestId: req.id,
               },
             });
@@ -131,6 +135,11 @@ export function createWorkstationManagementRouter(
       req.authUser!.id,
     );
     res.json({ status: "OK", pinLoginEnabled: false });
+  });
+  route("put","/shared-workstations/:id/pin-access",async(req,res)=>{
+    const input=z.object({enabled:z.boolean(),expectedVersion:positiveId}).strict().parse(req.body);
+    await deps.setPinEnabled(id.parse(req.params.id),input,req.authUser!.id);
+    res.json({status:"OK",pinLoginEnabled:input.enabled});
   });
   route("post", "/shared-workstations/:id/retire", async (req, res) => {
     await deps.retire(
