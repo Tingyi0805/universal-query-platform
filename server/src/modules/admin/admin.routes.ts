@@ -421,6 +421,15 @@ adminRouter.put("/roles/:id", async (req, res, next) => {
   }
 });
 
+import {getPinSessionPolicy,setPinSessionPolicy,pinSessionPolicySchema} from "../auth/workstationSessionPolicy.repository.js";
+adminRouter.get("/pin-session-policy",async(_req,res,next)=>{try{res.setHeader("Cache-Control","no-store");res.json(await getPinSessionPolicy());}catch(e){next(e);}});
+adminRouter.put("/pin-session-policy",async(req,res,next)=>{
+ const parsed=z.object({policy:pinSessionPolicySchema,expected:pinSessionPolicySchema}).strict().safeParse(req.body);
+ if(!parsed.success){res.status(400).json({error:{code:"VALIDATION_ERROR",message:"閒置 1 至 15 分鐘；總有效期限 5 分鐘至 8 小時，且不得短於閒置期限。"}});return;}
+ try{res.json(await setPinSessionPolicy(parsed.data.policy,parsed.data.expected,req.authUser!.id));}
+ catch(e){const code=e instanceof Error?e.message:"";if(code==="PIN_SESSION_POLICY_ADMIN_REQUIRED"||code==="PIN_SESSION_POLICY_STALE"){res.status(code.endsWith("STALE")?409:403).json({error:{code,message:"設定未更新，請重新載入並確認管理者權限。"}});return;}next(e);}
+});
+
 adminRouter.get("/quick-pin-policy", async (_req, res, next) => {
   try {
     const policy = await readQuickPinPolicy();
