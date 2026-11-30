@@ -7,7 +7,7 @@ import { assertWholeResultApproval, assertWholeResultShape, WholeResultApprovalE
 import { defaultQueryDeliveryDependencies, QueryDeliveryError, type DeliveryAction, type RuntimeIdentity } from "./queryDelivery.js";
 import type { ReportColumnRecord } from "./reportColumn.repository.js";
 
-type Receipt = { approval: WholeResultApproval; publicationStamp: string; datasetDecisionId: string };
+type Receipt = { approval: WholeResultApproval; publicationStamp: string; datasetDecisionId: string; pinReadOnlyApproved?: true };
 const required = () => new QueryDeliveryError("QUERY_WHOLE_RESULT_APPROVAL_REQUIRED");
 function safeFailure(error: unknown): never {
   if (error instanceof WholeResultApprovalError) throw new QueryDeliveryError(error.code);
@@ -59,7 +59,8 @@ export async function readWholeQueryApproval(queryId: number, datasetId: number,
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw required();
       evidence = parsed;
     } catch { throw required(); }
-    const { queryId: boundQuery, publishedStamp, datasetApprovalDecisionId, ...payload } = evidence;
+    const { queryId: boundQuery, publishedStamp, datasetApprovalDecisionId, pinReadOnlyApproved, ...payload } = evidence;
+    if (pinReadOnlyApproved !== undefined && pinReadOnlyApproved !== true) throw required();
     if (boundQuery !== queryId || publishedStamp !== query.PublishedStamp ||
         datasetApprovalDecisionId !== current.managerApproval.decisionId ||
         String(payload.approvedBy) !== decision.UserId || !/^[1-9][0-9]*$/u.test(String(decision.AuditId))) throw required();
@@ -68,7 +69,8 @@ export async function readWholeQueryApproval(queryId: number, datasetId: number,
       sourceConfigurationVersion: current.managerApproval.sourceConfigurationVersion,
     }, "INTERNAL");
     if (own) await tx.commit();
-    return { approval, publicationStamp: query.PublishedStamp, datasetDecisionId: current.managerApproval.decisionId };
+    return { approval, publicationStamp: query.PublishedStamp, datasetDecisionId: current.managerApproval.decisionId,
+      ...(pinReadOnlyApproved === true ? {pinReadOnlyApproved:true as const} : {}) };
   } catch (error) {
     if (own && tx) try { await tx.rollback(); } catch { /* preserve rejection */ }
     safeFailure(error);
@@ -94,11 +96,11 @@ export const defaultManagerApprovedQueryDependencies = {
 
 /** Authenticated internal Query delivery only. Each caller must opt in explicitly.
  * Never installed in PIN, device or public-display runtimes. */
-export function createManagerApprovedQueryDelivery(deps = defaultManagerApprovedQueryDependencies) {
+export function createManagerApprovedQueryDelivery(deps = defaultManagerApprovedQueryDependencies, allowPinReadOnly = false) {
   async function open(queryId: number, action: DeliveryAction, identity: (tx?: sql.Transaction) => Promise<RuntimeIdentity>) {
     async function inspect(tx?: sql.Transaction) {
       const actor = await identity(tx);
-      if (actor.pinSession) throw new QueryDeliveryError("PIN_ASSURANCE_REQUIRED", 403);
+      if (actor.pinSession && (!allowPinReadOnly || action === "EXPORT")) throw new QueryDeliveryError("PIN_ASSURANCE_REQUIRED", 403);
       const permissions = ["VIEW_QUERY", ...(action === "VIEW" ? [] : ["EXECUTE_QUERY"]), ...(action === "EXPORT" ? ["EXPORT_QUERY"] : [])];
       if (!permissions.every(permission => actor.permissions.includes(permission))) throw new QueryDeliveryError("FORBIDDEN", 403);
       const query = await deps.access(actor.userId, queryId, tx);
@@ -109,6 +111,7 @@ export function createManagerApprovedQueryDelivery(deps = defaultManagerApproved
       if (!dataset?.isActive || dataset.isArchived || dataset.id !== query.datasetId)
         throw new QueryDeliveryError("DATASET_NOT_AVAILABLE");
       const receipt = await deps.approval(query.id, dataset.id, tx);
+      if(actor.pinSession && receipt.pinReadOnlyApproved !== true) throw new QueryDeliveryError("PIN_ASSURANCE_REQUIRED",403);
       if (receipt.approval.datasetId !== dataset.id || receipt.approval.dataSourceId !== dataset.dataSourceId)
         throw required();
       const reports = wholeQueryReportColumns(receipt.approval, await deps.reports(query.id, tx));
@@ -117,7 +120,7 @@ export function createManagerApprovedQueryDelivery(deps = defaultManagerApproved
         actor.userId, actor.tokenVersion, [...actor.permissions].sort(), action, dataset,
         query.id, query.datasetId, query.code, query.name, query.publishedAtUtc,
         query.canView, query.canExecute, query.canExport, query.allowExcelExport,
-        receipt, reports, revision,
+        receipt, reports, revision, ...(actor.pinSession ? [actor.pinSession] : []),
       ])).digest("hex");
       return { actor, query, dataset, receipt, reports, fingerprint };
     }
