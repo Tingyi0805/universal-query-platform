@@ -396,12 +396,12 @@ queryDefinitionRouter.post("/:id/publish", requirePermission("MANAGE_USERS"), re
       res.status(400).json({ error: { code: "VALIDATION_ERROR", message: "Query ID 不正確。" } });
       return;
     }
-    const approval = z.object({ approveSourceMinimizedResult: z.boolean().default(false) }).strict().safeParse(req.body ?? {});
+    const approval = z.object({ approveSourceMinimizedResult: z.boolean().default(false), approvePinReadOnly: z.boolean().default(false) }).strict().safeParse(req.body ?? {});
     if (!approval.success) {
       res.status(400).json({ error: { code: "VALIDATION_ERROR", message: "Query 核准格式不正確。" } });
       return;
     }
-    await publishQueryDefinition(id.data, req.authUser.id, approval.data.approveSourceMinimizedResult);
+    await publishQueryDefinition(id.data, req.authUser.id, approval.data.approveSourceMinimizedResult, approval.data.approvePinReadOnly);
     await tryWriteAuditEvent({
       eventType: "QUERY_PUBLISHED",
       userId: req.authUser.id,
@@ -414,6 +414,10 @@ queryDefinitionRouter.post("/:id/publish", requirePermission("MANAGE_USERS"), re
       queryDefinition: await getQueryDefinition(id.data),
     });
   } catch (error) {
+    if (error instanceof Error && ["QUERY_PIN_APPROVAL_REQUIRED","QUERY_PIN_LEGACY_PROTECTION_REQUIRED"].includes(error.message)) {
+      res.status(403).json({error:{code:error.message,message:"僅系統管理者可核准非敏感唯讀結果供 PIN 使用；既有保護設定不得被取代。"}});
+      return;
+    }
     if (error instanceof Error && ["QUERY_APPROVAL_COLUMNS_REQUIRED", "QUERY_APPROVAL_RECORD_FAILED",
         "MANAGER_PREVIEW_APPROVAL_REQUIRED", "MANAGER_PREVIEW_APPROVAL_UNAVAILABLE",
         "MANAGER_PREVIEW_LEGACY_PROTECTION_REQUIRED"].includes(error.message)) {
