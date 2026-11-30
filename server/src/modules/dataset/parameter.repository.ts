@@ -122,15 +122,16 @@ export function createParameterRepository(deps: ParameterRepositoryDependencies)
     await deps.createRequest(tx).input("datasetId", sql.BigInt, datasetId).query(`
       UPDATE uqp.QueryDefinition SET IsPublished=0, PublishedAtUtc=NULL,
         PublishedByUserId=NULL, UpdatedAtUtc=SYSUTCDATETIME()
-      WHERE DatasetId=@datasetId AND IsPublished=1`);
+      WHERE IsPublished=1 AND (DatasetId=@datasetId OR EXISTS (
+        SELECT 1 FROM uqp.DatasetParameter p WHERE p.DatasetId=uqp.QueryDefinition.DatasetId AND p.LookupDatasetId=@datasetId
+      ))`);
   }
 
   async function touchDatasetDefinition(tx: sql.Transaction, datasetId: number) {
-    // A self-assignment leaves user-visible data unchanged while advancing the
-    // SQL Server ROWVERSION added by migration 920. It remains harmless on a
-    // pre-920 schema and participates in the surrounding transaction.
+    // Parameter changes invalidate approval in the same transaction as the
+    // parameter mutation. The parent ROWVERSION and IsActive change together.
     await deps.createRequest(tx).input("datasetId", sql.BigInt, datasetId)
-      .query("UPDATE uqp.Dataset SET UpdatedAtUtc=UpdatedAtUtc WHERE Id=@datasetId");
+      .query("UPDATE uqp.Dataset SET IsActive=0, UpdatedAtUtc=SYSUTCDATETIME() WHERE Id=@datasetId");
   }
 
   async function saveDatasetParameters(
@@ -158,6 +159,19 @@ export function createParameterRepository(deps: ParameterRepositoryDependencies)
       if (new Set(names).size !== names.length || names.length !== current.length ||
         current.some(p => !names.includes(p.name))) throw new Error("PARAMETER_DEFINITION_MISMATCH");
 
+      // Compare persisted settings by name, not array order or client IDs.
+      const changes = parameters.filter(parameter => {
+        const saved = current.find(p => p.name === parameter.name)!;
+        return Object.keys(parameter).some(key => {
+          if (key === "id" || key === "datasetId") return false;
+          const field = key as keyof Omit<DatasetParameterRecord, "id" | "datasetId">;
+          return saved[field] !== parameter[field];
+        });
+      });
+      if (!changes.length) {
+        await tx.commit();
+        return;
+      }
       if (userId) {
         await deps.snapshotVersion(tx, datasetId, userId, "PARAMETER_UPDATE");
       }
@@ -177,7 +191,7 @@ export function createParameterRepository(deps: ParameterRepositoryDependencies)
         }
       }
 
-      for (const parameter of parameters) {
+      for (const parameter of changes) {
         await deps.createRequest(tx)
           .input("datasetId", sql.BigInt, datasetId)
           .input("name", sql.NVarChar(100), parameter.name)
