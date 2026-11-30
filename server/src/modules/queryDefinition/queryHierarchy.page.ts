@@ -24,7 +24,7 @@ export function createHierarchyApprovalDelivery(legacy=createQueryDelivery(),man
 export const hierarchyPageDependencies={execute:executeSavedDatasetPage,auditPatient:auditDashboardPatientList};
 export function createHierarchyPageDelivery(deps=hierarchyPageDependencies){return async(context:HierarchyOpen,values:Record<string,unknown>,plan:SavedPagePlan)=>{
  if("receipt" in context){
-  if(context.actor.pinSession||context.action!=="EXECUTE")throw new QueryDeliveryError("FORBIDDEN",403);
+  if(context.action!=="EXECUTE"||(context.actor.pinSession&&context.receipt.pinReadOnlyApproved!==true))throw new QueryDeliveryError("FORBIDDEN",403);
   await context.revalidate();
  }
  const raw=await deps.execute(context.query.datasetId,values,plan);await context.revalidate();
@@ -47,7 +47,7 @@ export function createHierarchyPageDelivery(deps=hierarchyPageDependencies){retu
 
 /** Metadata reads that acquire UPDLOCK (patient contract) MUST reuse the owner
  * transaction, including QueryDelivery.open's initial inspection. No nested pool. */
-export function createHierarchyMetadataDelivery(tx:sql.Transaction,deps=defaultQueryDeliveryDependencies,managerDeps=defaultManagerApprovedQueryDependencies){
+export function createHierarchyMetadataDelivery(tx:sql.Transaction,deps=defaultQueryDeliveryDependencies,managerDeps=defaultManagerApprovedQueryDependencies,allowPinReadOnly=false){
  const own=(provided?:sql.Transaction)=>{if(provided&&provided!==tx)throw new QueryDeliveryError("HIERARCHY_TRANSACTION_OWNER_MISMATCH",503);return tx;};
  const legacy=createQueryDelivery({...deps,
   access:(u,q,t)=>deps.access(u,q,own(t)),accessRevision:(q,t)=>deps.accessRevision(q,own(t)),
@@ -58,6 +58,6 @@ export function createHierarchyMetadataDelivery(tx:sql.Transaction,deps=defaultQ
   access:(u,q,t)=>managerDeps.access(u,q,own(t)),accessRevision:(q,t)=>managerDeps.accessRevision(q,own(t)),
   dataset:(d,t)=>managerDeps.dataset(d,own(t)),reports:(q,t)=>managerDeps.reports(q,own(t)),
   approval:(q,d,t)=>managerDeps.approval(q,d,own(t)),
- });
+ },allowPinReadOnly);
  return createHierarchyApprovalDelivery(legacy,manager);
 }
