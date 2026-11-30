@@ -20,6 +20,7 @@ test("explicit additive sync preserves all existing settings, ID, ordering and c
   assert.equal(f.state.rows[1]!.DisplayOrder, 8);
   assert.equal(f.state.snapshots, 1); assert.equal(f.state.commits, 1);
   assert.equal(f.state.definitionVersion, 2);
+  assert.equal(f.state.active, false); assert.equal(f.state.published, false);
   assert.ok(!f.state.queries.some(q => q.includes("DELETE FROM uqp.DatasetParameter")));
 });
 test("unused and zero-detection parameters survive sync", async () => {
@@ -77,7 +78,7 @@ test("parameter save updates in place; omission/duplication/stale saves cannot d
 test("parameter save failures roll back and archived datasets cannot be changed", async () => {
   const f = parameterFixture(); const original = structuredClone(f.state.rows);
   f.state.failOn = "UPDATE uqp.DatasetParameter";
-  await assert.rejects(f.repository.saveDatasetParameters(2, [syntheticParameter], 5, await token(f)));
+  await assert.rejects(f.repository.saveDatasetParameters(2, [{...syntheticParameter, label:"changed"}], 5, await token(f)));
   assert.deepEqual(f.state.rows, original); assert.equal(f.state.commits, 0);
   assert.equal(f.state.definitionVersion, 1);
   f.state.failOn = ""; f.state.archived = true;
@@ -101,4 +102,18 @@ test("sync cannot exceed parameter count or display-order bounds without changin
     await assert.rejects(f.repository.syncDatasetParameters(2, await token(f)), /PARAMETER_SYNC_LIMIT/);
     assert.deepEqual(f.state.rows, rows); assert.equal(f.state.commits, 0);
   }
+});
+
+test("unchanged parameter save leaves approval and publication intact", async () => {
+  const f = parameterFixture("SELECT {{WARD}}");
+  await f.repository.saveDatasetParameters(2, [syntheticParameter], 5, await token(f));
+  assert.equal(f.state.definitionVersion, 1); assert.equal(f.state.active, true);
+  assert.equal(f.state.published, true); assert.equal(f.state.snapshots, 0);
+  assert.ok(!f.state.queries.some(q => /UPDATE|INSERT|DELETE/.test(q.replace(/UPDLOCK/g,""))));
+});
+test("parameter changes deactivate usage and unpublish in the same transaction", async () => {
+  const f = parameterFixture("SELECT {{WARD}}");
+  await f.repository.saveDatasetParameters(2,[{...syntheticParameter,defaultValue:"$TODAY-3"}],5,await token(f));
+  assert.equal(f.state.active,false);assert.equal(f.state.published,false);
+  assert.equal(f.state.definitionVersion,2);
 });
