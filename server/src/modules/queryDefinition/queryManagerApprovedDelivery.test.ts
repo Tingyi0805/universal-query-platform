@@ -4,14 +4,14 @@ import { createManagerApprovedQueryDelivery } from "./queryManagerApprovedDelive
 import { QueryDeliveryError } from "./queryDelivery.js";
 
 const version = "0000000000000001";
-function fixture() {
-  const state = { permissions: ["VIEW_QUERY", "EXECUTE_QUERY", "EXPORT_QUERY"], pin: false,
+function fixture(allowPinReadOnly=false) {
+  const state = { permissions: ["VIEW_QUERY", "EXECUTE_QUERY", "EXPORT_QUERY"], pin: false, pinApproved:false, generation:"1",
     published: true, canView: true, canExecute: true, canExport: true,
     datasetActive: true, approvalActive: true, revision: "r1", extraColumn: false,
     revokeDuringSql: false, reads: 0, executions: 0 };
   const identity = async () => ({
     userId: 7, tokenVersion: 1, permissions: [...state.permissions],
-    ...(state.pin ? { pinSession: { sessionId: "s", generation: "1", credentialVersion: 1, pinVersion: 1 } } : {}),
+    ...(state.pin ? { pinSession: { sessionId: "s", generation: state.generation, credentialVersion: 1, pinVersion: 1 } } : {}),
   });
   const deps = {
     access: async () => ({ id: 1, datasetId: 2, code: "SYNTH", name: "Synthetic",
@@ -25,7 +25,7 @@ function fixture() {
       if (!state.approvalActive) throw new QueryDeliveryError("QUERY_WHOLE_RESULT_APPROVAL_REQUIRED");
       return { approval: { scope: "INTERNAL_SOURCE_MINIMIZED", datasetId: 2, dataSourceId: 3,
         definitionVersion: version, sourceConfigurationVersion: version, approvedBy: 9, auditLogId: 11,
-        columns: ["TOTAL"] }, publicationStamp: "synthetic", datasetDecisionId: "10" };
+        columns: ["TOTAL"] }, publicationStamp: "synthetic", datasetDecisionId: "10", ...(state.pinApproved?{pinReadOnlyApproved:true as const}:{}) };
     },
     execute: async () => {
       state.executions++;
@@ -35,7 +35,7 @@ function fixture() {
         rowCount: 1, truncated: false, elapsedMs: 1 };
     },
   } as unknown as NonNullable<Parameters<typeof createManagerApprovedQueryDelivery>[0]>;
-  return { state, identity, delivery: createManagerApprovedQueryDelivery(deps) };
+  return { state, identity, delivery: createManagerApprovedQueryDelivery(deps,allowPinReadOnly) };
 }
 const errorCode = (code: string) => (error: unknown) => error instanceof QueryDeliveryError && error.code === code;
 
@@ -77,4 +77,20 @@ test("metadata-only context cannot execute rows", async () => {
   const context = await f.delivery.open(1, "VIEW", f.identity);
   await assert.rejects(f.delivery.execute(context, {}), errorCode("FORBIDDEN"));
   assert.equal(f.state.executions, 0);
+});
+
+test("PIN requires explicit current whole-result grant, forbids export, and fails on switch or revoke", async () => {
+  const f=fixture(true);f.state.pin=true;
+  await assert.rejects(f.delivery.open(1,"EXECUTE",f.identity),errorCode("PIN_ASSURANCE_REQUIRED"));
+  f.state.pinApproved=true;
+  const context=await f.delivery.open(1,"EXECUTE",f.identity);
+  assert.deepEqual((await f.delivery.execute(context,{})).result.rows,[{TOTAL:7}]);
+  await assert.rejects(f.delivery.open(1,"EXPORT",f.identity),errorCode("PIN_ASSURANCE_REQUIRED"));
+  f.state.generation="2";
+  await assert.rejects(context.revalidate(),errorCode("QUERY_DELIVERY_VERSION_CONFLICT"));
+  const newer=await f.delivery.open(1,"EXECUTE",f.identity);
+  f.state.pinApproved=false;
+  await assert.rejects(newer.revalidate(),errorCode("PIN_ASSURANCE_REQUIRED"));
+  const jwtOnly=fixture();jwtOnly.state.pinApproved=true;jwtOnly.state.pin=true;
+  await assert.rejects(jwtOnly.delivery.open(1,"EXECUTE",jwtOnly.identity),errorCode("PIN_ASSURANCE_REQUIRED"));
 });
