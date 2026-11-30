@@ -21,7 +21,7 @@ function checked(v:View):View{
 type PinContext={sessionId:string;csrfToken:string};
 function hierarchyPath(queryId:number,pin?:PinContext){return `${pin?"/workstations/current":""}/queries/${queryId}/hierarchy`;}
 function pinOptions(pin?:PinContext):RequestInit{return pin?{credentials:"same-origin",headers:{"x-workstation-csrf":pin.csrfToken}}:{};}
-export function QueryHierarchyWorkspace({rootQueryId,values,accessToken,onExit,pinSession}:{rootQueryId:number;values:Record<string,unknown>;accessToken:string|null;onExit:()=>void;pinSession?:PinContext}){
+export function QueryHierarchyWorkspace({rootQueryId,values,accessToken,onExit,pinSession,onLock}:{rootQueryId:number;values:Record<string,unknown>;accessToken:string|null;onExit:()=>void;pinSession?:PinContext;onLock?:()=>void}){
  const base=hierarchyPath(rootQueryId,pinSession),[view,setView]=useState<View|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState("");
  const [mode,setMode]=useState<"PAGE"|"PANEL"|"MODAL">("PAGE"),[searchColumn,setSearchColumn]=useState(""),[searchText,setSearchText]=useState("");
  const fence=useRef(new WorkstationIdentity()),context=useRef<string|null>(null),epoch=useRef(0),alive=useRef(true),expiry=useRef<ReturnType<typeof setTimeout>|null>(null);
@@ -72,7 +72,7 @@ export function QueryHierarchyWorkspace({rootQueryId,values,accessToken,onExit,p
  return <section ref={container} tabIndex={-1} onKeyDown={e=>{if(mode!=="MODAL")return;if(e.key==="Escape"&&view&&view.depth>1){e.preventDefault();back();}if(e.key==="Tab"){const nodes=container.current?.querySelectorAll<HTMLElement>("button:not(:disabled),input,select,summary,[tabindex=\"0\"]");if(nodes?.length){const first=nodes[0]!,last=nodes[nodes.length-1]!;if(e.shiftKey&&(document.activeElement===first||document.activeElement===container.current)){e.preventDefault();last.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();}}}}} className={`hierarchy-workspace hierarchy-layer-${mode}${mode==="PAGE"&&view&&view.depth>1?" hierarchy-page-detail":""}`} role={mode==="PAGE"?"region":"dialog"} aria-modal={mode==="MODAL"?true:undefined} aria-label="多層資料查詢" aria-busy={busy}>
  <div className="hierarchy-heading section-title hierarchy-runtime-heading">
   <div><p className="hierarchy-eyebrow">多層資料查詢{view&&` · 第 ${view.depth} 層`}</p><h2>{view?.query.name??"多層資料查詢"}</h2>{view&&<p className="hierarchy-breadcrumb">{view.trail.join(" ／ ")}</p>}</div>
-  <nav className="hierarchy-toolbar" aria-label="查詢層級操作"><button className="secondary-button" type="button" disabled={busy||!view||view.depth<2} onClick={back}>返回上一層</button><button className="secondary-button" type="button" onClick={()=>{discard("");exit.current();}}>關閉並清除查詢</button></nav>
+  <nav className="hierarchy-toolbar" aria-label="查詢層級操作">{pinSession&&onLock&&<button className="secondary-button" type="button" onClick={()=>{discard("");onLock();}}>鎖定工作站並切換人員</button>}<button className="secondary-button" type="button" disabled={busy||!view||view.depth<2} onClick={back}>返回上一層</button><button className="secondary-button" type="button" onClick={()=>{discard("");exit.current();}}>關閉並清除查詢</button></nav>
  </div>
  {message&&<p className="form-error hierarchy-notice" role="alert">{message}</p>}{busy&&<p className="notice hierarchy-notice" role="status">伺服器驗權、查詢及稽核中…</p>}
  {!view&&!busy&&<button className="primary-button" type="button" onClick={()=>void request("/contexts",{values},"PAGE")}>重新回主層</button>}
@@ -85,11 +85,11 @@ export function QueryHierarchyWorkspace({rootQueryId,values,accessToken,onExit,p
  {view.pagination.capped&&<p className="runtime-pagination-note" role="status">已達 Dataset 筆數上限，並非來源全部資料。</p>}<p className="hierarchy-hint">每頁由伺服器取得並重新稽核；欄位搜尋／排序僅限允許原始顯示的欄位。</p></>}
  </section>;
 }
-export function QueryHierarchyLauncher({queryId,values,accessToken,onStart,pinSession,disabled=false}:{queryId:number;values:Record<string,unknown>;accessToken:string|null;onStart:()=>void;pinSession?:PinContext;disabled?:boolean}){
+export function QueryHierarchyLauncher({queryId,values,accessToken,onStart,pinSession,disabled=false,onLock}:{queryId:number;values:Record<string,unknown>;accessToken:string|null;onStart:()=>void;pinSession?:PinContext;disabled?:boolean;onLock?:()=>void}){
  const identityKey=pinSession?.sessionId??accessToken;
  const [available,setAvailable]=useState(false),[active,setActive]=useState<{values:Record<string,unknown>;token:string|null;queryId:number}|null>(null);
  useEffect(()=>{setAvailable(false);setActive(null);const c=new AbortController();void apiRequest<{available:boolean}>(hierarchyPath(queryId,pinSession)+"/capabilities",{...pinOptions(pinSession),signal:c.signal},pinSession?null:accessToken,()=>!pinSession&&!c.signal.aborted).then(v=>{if(!c.signal.aborted)setAvailable(v.available===true);}).catch(()=>{});
   const clear=()=>setActive(null);window.addEventListener("uqp-interactive-clear",clear);window.addEventListener("uqp-hierarchy-close",clear);return()=>{c.abort();window.removeEventListener("uqp-interactive-clear",clear);window.removeEventListener("uqp-hierarchy-close",clear);};
  },[queryId,accessToken,pinSession?.sessionId,pinSession?.csrfToken]);
- return <>{available&&!active&&<div className="hierarchy-launcher"><button className="secondary-button" type="button" disabled={disabled} onClick={()=>{onStart();setActive({values:structuredClone(values),token:identityKey,queryId});}}>開啟多層分頁查詢</button></div>}{active&&active.token===identityKey&&active.queryId===queryId&&<QueryHierarchyWorkspace rootQueryId={queryId} values={active.values} accessToken={accessToken} pinSession={pinSession} onExit={()=>setActive(null)}/>}</>;
+ return <>{available&&!active&&<div className="hierarchy-launcher"><button className="secondary-button" type="button" disabled={disabled} onClick={()=>{onStart();setActive({values:structuredClone(values),token:identityKey,queryId});}}>開啟多層分頁查詢</button></div>}{active&&active.token===identityKey&&active.queryId===queryId&&<QueryHierarchyWorkspace rootQueryId={queryId} values={active.values} accessToken={accessToken} pinSession={pinSession} onLock={onLock} onExit={()=>setActive(null)}/>}</>;
 }
