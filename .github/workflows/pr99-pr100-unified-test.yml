@@ -59,7 +59,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'CLIENT_TYPECHECK_FAILED' }
           npm run build
           if ($LASTEXITCODE) { throw 'CLIENT_BUILD_FAILED' }
-      - name: Pack artifact directly, no inner ZIP, with updater and 929
+      - name: Pack artifact directly, no inner ZIP, with updater and guarded 927/929/930
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -69,6 +69,43 @@ jobs:
           Copy-Item 'server\node_modules' "$out\payload\server\node_modules" -Recurse
           Copy-Item 'server\package.json' "$out\payload\server\package.json"
           Copy-Item 'client\dist' "$out\payload\client\dist" -Recurse
+          $pinPrefix=@'
+          /*
+          TEST ENVIRONMENT ONLY. Existing EINOV-VPN / UniversalQueryPlatform.
+          Verify a current database backup and stop UQP before executing in SSMS.
+          Original 927 migration body follows unchanged. No runtime enablement.
+          */
+          SET NOCOUNT ON;
+          SET XACT_ABORT ON;
+          IF @@SERVERNAME <> N'EINOV-VPN' OR DB_NAME() <> N'UniversalQueryPlatform'
+              THROW 51927, 'PIN_TEST_TARGET_MISMATCH', 1;
+          IF @@TRANCOUNT <> 0
+              THROW 51927, 'PIN_TEST_EXTERNAL_TRANSACTION_NOT_ALLOWED', 1;
+          IF OBJECT_ID(N'uqp.SchemaMigration',N'U') IS NULL
+              THROW 51927, 'PIN_TEST_MIGRATION_LEDGER_REQUIRED', 1;
+          BEGIN TRY
+              BEGIN TRANSACTION;
+              DECLARE @pinMigrationRecorded bit=CASE WHEN EXISTS (
+                SELECT 1 FROM uqp.SchemaMigration WITH(UPDLOCK,HOLDLOCK)
+                WHERE FileName=N'927_workstation_pin_runtime.sql'
+              ) THEN 1 ELSE 0 END;
+              IF @pinMigrationRecorded=1 AND (COL_LENGTH(N'uqp.SharedWorkstation',N'SwitchVersion') IS NULL
+                OR OBJECT_ID(N'uqp.WorkstationPinAttemptBucket',N'U') IS NULL)
+                  THROW 51927, 'PIN_RECORDED_SCHEMA_INVALID', 1;
+          '@
+          $pinSuffix=@'
+              IF @pinMigrationRecorded=0
+                  INSERT INTO uqp.SchemaMigration(FileName) VALUES(N'927_workstation_pin_runtime.sql');
+              COMMIT TRANSACTION;
+              SELECT N'PIN_TEST_927_PASS' AS Result, @@SERVERNAME AS ServerName, DB_NAME() AS DatabaseName;
+          END TRY
+          BEGIN CATCH
+              IF XACT_STATE()<>0 ROLLBACK TRANSACTION;
+              THROW;
+          END CATCH;
+          '@
+          $pinMigration=Get-Content -LiteralPath 'database\migrations\927_workstation_pin_runtime.sql' -Raw
+          ($pinPrefix+"`r`n"+$pinMigration+"`r`n"+$pinSuffix) | Set-Content -LiteralPath "$out\sql\927_Existing_UQP_TestDB_WorkstationPin.sql" -Encoding utf8
           Copy-Item 'tools\operator\929_Existing_UQP_TestDB.sql.txt' "$out\sql\929_Existing_UQP_TestDB.sql"
           Copy-Item 'tools\operator\930_Existing_UQP_TestDB_PortalVisibility.sql.txt' "$out\sql\930_Existing_UQP_TestDB_PortalVisibility.sql"
           Copy-Item 'tools\operator\Update-UQP-PR99-PR100-Test-v2.ps1' "$out\Update-UQP-PR99-PR100-Test-v2.ps1"
@@ -81,6 +118,8 @@ jobs:
              If 929 already exists, skip 929.
              Manually run sql/930_Existing_UQP_TestDB_PortalVisibility.sql once on the verified test DB; existing Query visibility defaults to enabled.
           4. Stop ONLY UQP server on Port 3200 with its existing service mechanism.
+             For shared PIN workstation tests only, after the backup and exact target check, manually run sql/927_Existing_UQP_TestDB_WorkstationPin.sql. It verifies the existing 927 catalog and records its migration if needed. No other migration is run.
+             PIN Runtime remains disabled until explicit HTTPS origin, external pepper and authorized workstation configuration are set separately. Do not put secrets in the ZIP or enable PIN on a production site.
           5. Run in PowerShell:
              & 'C:\UQP_Update\PR99_PR100_V2\Update-UQP-PR99-PR100-Test-v2.ps1' -IConfirmThisIsTestOnly
           6. Restart your existing UQP normally, using the unchanged original URL.
@@ -90,7 +129,7 @@ jobs:
           foreach ($f in @('payload\server\dist\server.js',
             'payload\server\node_modules','payload\server\package.json',
             'payload\client\dist\index.html','sql\929_Existing_UQP_TestDB.sql',
-            'sql\930_Existing_UQP_TestDB_PortalVisibility.sql',
+            'sql\930_Existing_UQP_TestDB_PortalVisibility.sql','sql\927_Existing_UQP_TestDB_WorkstationPin.sql',
             'Update-UQP-PR99-PR100-Test-v2.ps1')) {
             if (!(Test-Path (Join-Path $out $f))) { throw "PACKAGE_PATH_MISSING:$f" }
           }
@@ -170,7 +209,7 @@ jobs:
             if ($got -ne ([string]$entry.SHA256).ToLowerInvariant()) { throw "ARTIFACT_SHA256_MISMATCH:$rel" }
           }
           foreach ($rel in @('payload\server\dist\server.js','payload\client\dist\index.html',
-              'Update-UQP-PR99-PR100-Test-v2.ps1','sql\929_Existing_UQP_TestDB.sql','sql\930_Existing_UQP_TestDB_PortalVisibility.sql')) {
+              'Update-UQP-PR99-PR100-Test-v2.ps1','sql\929_Existing_UQP_TestDB.sql','sql\930_Existing_UQP_TestDB_PortalVisibility.sql','sql\927_Existing_UQP_TestDB_WorkstationPin.sql')) {
             if (!(Test-Path (Join-Path $root $rel))) { throw "ARTIFACT_REQUIRED_PATH_MISSING:$rel" }
           }
           if (@(Get-ChildItem -LiteralPath $root -File -Filter '*.zip').Count -gt 0) {
