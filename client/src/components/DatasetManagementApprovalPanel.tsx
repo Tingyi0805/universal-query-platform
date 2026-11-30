@@ -70,7 +70,7 @@ export function DatasetManagementApprovalPanel({
         accessToken,
       );
       setMessage(approve
-        ? "已核准使用；請確認下方預覽狀態。"
+        ? "已核准並啟用；請確認下方預覽狀態。"
         : "已停止使用，並取消相關 Query 發佈。");
       await onUpdated();
     } catch (e) {
@@ -104,7 +104,7 @@ export function DatasetManagementApprovalPanel({
 
   return <section className="preview-panel" aria-label="Dataset 使用核准">
     <h2>Dataset 使用核准</h2>
-    <p>管理者只需核准或停止使用；敏感欄位遮蔽、患者揭露稽核與 Dashboard 裝置權限由系統依現有安全規則檢查，不需要逐欄選擇顯示方式。</p>
+    <p>新增或異動後的 Dataset 會停用；管理者核准使用即啟用。敏感欄位遮蔽、患者揭露稽核與 Dashboard 裝置權限由系統依現有安全規則檢查，不需要逐欄選擇顯示方式。</p>
     {!admin
       ? <p role="status">核准與撤銷由系統管理者處理。</p>
       : !status
@@ -113,14 +113,14 @@ export function DatasetManagementApprovalPanel({
         <div className="dataset-management-approval-row">
           <div>
             <strong>允許使用</strong>
-            <p>狀態：{status.usage.active ? (status.previewSafety?.code === "POLICY_UNCONFIRMED" ? "已啟用，預覽需重新核准" : "已啟用") : "未核准"}</p>
+            <p>狀態：{status.usage.active ? (status.previewSafety?.code === "POLICY_UNCONFIRMED" ? "已啟用，預覽需重新核准" : "已啟用") : "已停用（待管理者核准）"}</p>
           </div>
-          <button type="button" disabled={busy || !canSubmit}
+          <button className={status.usage.active ? "secondary-button" : "primary-button"} type="button" disabled={busy || !canSubmit}
             onClick={() => void setUsage(!status.usage.active)}>
-            {status.usage.active ? "停止使用" : "核准使用"}
+            {status.usage.active ? "停止使用" : "核准使用（啟用）"}
           </button>
           {status.usage.active && status.previewSafety?.code === "POLICY_UNCONFIRMED" && hasPermission("EXECUTE_QUERY") &&
-            <button type="button" disabled={busy || !canSubmit} onClick={() => void setUsage(true, true)}>重新核准使用</button>}
+            <button className="secondary-button" type="button" disabled={busy || !canSubmit} onClick={() => void setUsage(true, true)}>重新核准使用</button>}
         </div>
         <div className="dataset-management-approval-row" role="group" aria-label="公共播放核准">
           <div>
@@ -130,7 +130,7 @@ export function DatasetManagementApprovalPanel({
               status.playback?.status === "UNAPPROVED" ? "未核准" : "尚未具備播放條件"}</p>
             <p role="status">{status.playback?.message}</p>
           </div>
-          <button type="button" disabled={busy || !canSubmit || !hasPermission("EXECUTE_QUERY") ||
+          <button className="secondary-button" type="button" disabled={busy || !canSubmit || !hasPermission("EXECUTE_QUERY") ||
             !status.usage.active || !status.playback || status.playback.status === "BLOCKED"}
             onClick={() => void setPlayback(status.playback?.status !== "APPROVED")}>
             {status.playback?.status === "APPROVED" ? "撤銷播放核准" : "核准公共播放"}
