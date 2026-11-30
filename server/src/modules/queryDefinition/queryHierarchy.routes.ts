@@ -4,7 +4,9 @@ import {Router} from "express";
 import {z} from "zod";
 import {authenticateJwt} from "../auth/auth.middleware.js";
 import {getClientIp} from "../../utils/clientIp.js";
-import {createRuntimeIdentityVerifier,QueryDeliveryError} from "./queryDelivery.js";
+import {createRuntimeIdentityVerifier,QueryDeliveryError,type RuntimeIdentity} from "./queryDelivery.js";
+import type {Request} from "express";
+import type sql from "mssql";
 import {queryHierarchyRepository} from "./queryHierarchy.repository.js";
 import {queryHierarchyService} from "./queryHierarchy.service.js";
 import {hierarchyPageSchema,parseHierarchyGraph} from "./queryHierarchy.contract.js";
@@ -12,15 +14,17 @@ const id=z.coerce.number().int().positive().safe(),ref=z.string().regex(/^[A-Za-
 const atom=z.union([z.string().max(4000),z.number().finite(),z.boolean(),z.null()]);
 const values=z.record(z.string().regex(/^[A-Z][A-Z0-9_]{0,99}$/),z.union([atom,z.array(atom).max(500)])).refine(v=>Object.keys(v).length<=100);
 export const hierarchyRouteDependencies={authenticate:authenticateJwt,identity:createRuntimeIdentityVerifier(),store:queryHierarchyRepository,service:queryHierarchyService};
-export function createQueryHierarchyRouter(deps=hierarchyRouteDependencies){
- const router=Router();router.use("/:id/hierarchy",deps.authenticate);router.use("/:id/hierarchy",(_req,res,next)=>{res.setHeader("Cache-Control","no-store");next();});
+export function createQueryHierarchyRouter(deps=hierarchyRouteDependencies,pinIdentity?:(req:Request,tx?:sql.Transaction)=>Promise<RuntimeIdentity>){
+ const router=Router();if(!pinIdentity)router.use("/:id/hierarchy",deps.authenticate);router.use("/:id/hierarchy",(_req,res,next)=>{res.setHeader("Cache-Control","no-store");next();});
  const handle=(kind:"CAPABILITY"|"CONFIG"|"SAVE"|"OPTIONS"|"CREATE"|"PAGE"|"NAVIGATE"|"BACK"|"DELETE")=>async(req:import("express").Request,res:import("express").Response)=>{
   try{
    if(Object.keys(req.query).length)throw new QueryDeliveryError("VALIDATION_ERROR",400);
-   const root=id.parse(req.params.id),identity=(tx?:import("mssql").Transaction)=>deps.identity(req.headers.authorization,tx);
-   const actor=await identity();if(actor.pinSession)throw new QueryDeliveryError("PIN_HIERARCHY_NOT_VERIFIED",403);
+   const root=id.parse(req.params.id),read=(tx?:sql.Transaction)=>pinIdentity?pinIdentity(req,tx):deps.identity(req.headers.authorization,tx);
+   const actor=await read();if(Boolean(actor.pinSession)!==Boolean(pinIdentity))throw new QueryDeliveryError("PIN_HIERARCHY_NOT_VERIFIED",403);
+   const sessionKey=actor.pinSession?JSON.stringify([actor.userId,actor.tokenVersion,actor.pinSession]):null;
+   const identity=async(tx?:sql.Transaction)=>{const current=await read(tx);if(sessionKey!==null&&JSON.stringify([current.userId,current.tokenVersion,current.pinSession])!==sessionKey)throw new QueryDeliveryError("PIN_SESSION_INVALID",401);return current;};
    if(!actor.permissions.includes("VIEW_QUERY")||!actor.permissions.includes("EXECUTE_QUERY"))throw new QueryDeliveryError("FORBIDDEN",403);
-   if(["CONFIG","SAVE","OPTIONS"].includes(kind))await deps.store.requireAdmin(identity);
+   if(["CONFIG","SAVE","OPTIONS"].includes(kind)){if(pinIdentity)throw new QueryDeliveryError("FORBIDDEN",403);await deps.store.requireAdmin(identity);}
    if(kind==="CAPABILITY"){
     try{const saved=await deps.store.read(root);if(saved)await deps.service.options(root,identity);res.json({available:!!saved});}catch(e){if(e instanceof QueryDeliveryError&&e.code==="HIERARCHY_SCHEMA_REQUIRED"){res.json({available:false,reason:e.code});}else throw e;}return;
    }
@@ -31,7 +35,7 @@ export function createQueryHierarchyRouter(deps=hierarchyRouteDependencies){
     const graph=parseHierarchyGraph(body.graph);await deps.service.validate(root,graph,identity);
     res.json(await deps.store.save(root,graph,body.expectedRevision,identity,async tx=>deps.service.bindingEvidence(root,graph,identity,tx)));return;
    }
-   const owner=createHash("sha256").update(req.headers.authorization??"").digest("hex"),meta={ipAddress:getClientIp(req),userAgent:req.get("user-agent")??null};
+   const owner=createHash("sha256").update(sessionKey===null?req.headers.authorization??"":`PIN:${sessionKey}`).digest("hex"),meta={ipAddress:getClientIp(req),userAgent:req.get("user-agent")??null};
    if(kind==="CREATE"){const body=z.object({values}).strict().parse(req.body);res.json(await deps.service.create(root,owner,body.values,identity,meta));return;}
    const context=ref.parse(req.params.contextId);
    if(kind==="NAVIGATE"){const body=z.object({edge:z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,39}$/),rowRef:ref}).strict().parse(req.body);
