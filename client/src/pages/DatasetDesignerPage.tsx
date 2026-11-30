@@ -80,6 +80,10 @@ const emptyForm: FormState = {
   archivedAtUtc: null,
 };
 
+function definitionKey(form: Pick<FormState, "name"|"description"|"dataSourceId"|"sqlText"|"maxRows"|"queryTimeoutSec">) {
+  return JSON.stringify([form.name.trim(),form.description.trim(),form.dataSourceId,form.sqlText.trim(),form.maxRows,form.queryTimeoutSec]);
+}
+
 function extractParameters(sqlText: string): string[] {
   return [...new Set(Array.from(sqlText.matchAll(/\{\{([A-Z][A-Z0-9_]*)\}\}/g), (match) => match[1]))];
 }
@@ -95,6 +99,8 @@ export function DatasetDesignerPage() {
   const currentForm = useRef(form);
   currentForm.current = form;
   const [savedSql, setSavedSql] = useState("");
+  const [savedDefinitionKey, setSavedDefinitionKey] = useState("");
+  const definitionDirty = definitionKey(form) !== savedDefinitionKey;
   const [savedDataSourceId, setSavedDataSourceId] = useState<number | "">("");
   const [sqlSaveRevision, setSqlSaveRevision] = useState(0);
   const [parameterValues, setParameterValues] = useState<Record<string, unknown>>({});
@@ -209,6 +215,7 @@ export function DatasetDesignerPage() {
   function resetForm() {
     setForm(emptyForm);
     setSavedSql("");
+    setSavedDefinitionKey("");
     setSavedDataSourceId("");
     setParameterValues({});
     setPreviewParameters([]);
@@ -220,6 +227,7 @@ export function DatasetDesignerPage() {
 
   function selectDataset(dataset: DatasetRow) {
     setSavedSql(dataset.sqlText);
+    setSavedDefinitionKey(definitionKey({...dataset,description:dataset.description??"",queryTimeoutSec:dataset.queryTimeoutSec??""}));
     setSavedDataSourceId(dataset.dataSourceId);
     setForm({
       id: dataset.id,
@@ -271,11 +279,18 @@ export function DatasetDesignerPage() {
       const submitted = payload();
       let savedId = form.id;
       if (form.id) {
-        await apiRequest(`/datasets/${form.id}`, {
+        const updated = await apiRequest<{dataset?:DatasetRow}>(`/datasets/${form.id}`, {
           method: "PUT",
           body: JSON.stringify(submitted),
         }, accessToken);
-        setNotice("Dataset 基本設定已更新；使用與播放核准由管理者獨立處理。");
+        if (updated.dataset && currentForm.current.id === form.id) {
+          const latest = updated.dataset;
+          setForm(current => ({...current,isActive:latest.isActive}));
+          setDatasetFilter(latest.isActive?"ACTIVE":"INACTIVE");
+          setNotice(latest.isActive?"Dataset 已儲存，使用核准維持不變。":"Dataset 已儲存並停用，請由管理者核准並啟用。");
+        } else {
+          setNotice("Dataset 已儲存；異動後請確認使用核准狀態。");
+        }
       } else {
         const created = await apiRequest<{ id: number; parameterNames: string[] }>("/datasets", {
           method: "POST",
@@ -289,6 +304,7 @@ export function DatasetDesignerPage() {
       // The save API trims SQL. Keep the editor aligned with the saved definition.
       setForm(current => ({ ...current, sqlText: submitted.sqlText.trim() }));
       setSavedSql(submitted.sqlText.trim());
+      setSavedDefinitionKey(definitionKey({...submitted,description:submitted.description??"",queryTimeoutSec:submitted.queryTimeoutSec??""}));
       setSavedDataSourceId(submitted.dataSourceId);
       setSqlSaveRevision((current) => current + 1);
       await load();
@@ -719,7 +735,7 @@ export function DatasetDesignerPage() {
             <p role="status">{form.sqlText !== savedSql || form.dataSourceId !== savedDataSourceId
               ? "編輯中 SQL／資料來源尚未儲存。下方 Parameter Designer 差異依已儲存 SQL 計算；本區參數依編輯中 SQL 偵測。"
               : "SQL／資料來源與已儲存設定一致。Parameter Designer 差異依已儲存 SQL 計算。"}</p>
-            <p>儲存 Dataset 僅更新定義；是否允許使用與 Dashboard 播放由下方管理者核准面板控制。</p>
+            <p>新增或異動 Dataset 後自動停用，需由管理者核准並啟用；無變更的儲存不撤銷核准。公共播放維持獨立核准。</p>
             <div className="parameter-panel">
               <div>
                 <strong>偵測到的參數</strong>
@@ -825,7 +841,15 @@ export function DatasetDesignerPage() {
                 .filter((dataset) => !dataset.isArchived)
                 .map((dataset) => ({ id: dataset.id, code: dataset.code, name: dataset.name }))}
               onChanged={async () => {
-                await loadPreviewParameterDefinitions(form.id);
+                const id = form.id;
+                if (!id) return;
+                const latest = await apiRequest<{dataset:DatasetRow}>(`/datasets/${id}`,{},accessToken);
+                if (currentForm.current.id !== id) return;
+                setForm(current=>({...current,isActive:latest.dataset.isActive}));
+                setDatasetFilter(latest.dataset.isActive?"ACTIVE":"INACTIVE");
+                setSqlSaveRevision(current=>current+1);
+                await load();
+                await loadPreviewParameterDefinitions(id);
                 setVersionRefreshKey((current) => current + 1);
               }}
             />
@@ -835,11 +859,12 @@ export function DatasetDesignerPage() {
             key={form.id}
             datasetId={form.id}
             revision={sqlSaveRevision}
-            canSubmit={!busy && form.sqlText === savedSql && form.dataSourceId === savedDataSourceId}
+            canSubmit={!busy && !definitionDirty}
             onUpdated={async () => {
               if (!form.id) return;
               const latest = await apiRequest<{ dataset: DatasetRow }>("/datasets/" + form.id, {}, accessToken);
               selectDataset(latest.dataset);
+              setDatasetFilter(latest.dataset.isActive?"ACTIVE":"INACTIVE");
               await load();
             }}
           />}
