@@ -7,11 +7,12 @@ import { hashDeviceSecret } from "./workstationCredential.service.js";
 const credential = `12345678-1234-4234-8234-123456789abc.${Buffer.alloc(32, 7).toString("base64url")}`;
 const token = `12345678-1234-4234-8234-123456789abd.${Buffer.alloc(32, 8).toString("base64url")}`;
 function fixture() {
-  const state = { enabled: true, calls: 0, version: 1, generation: "9007199254740993", active: true, tokenVersion: 2, missing: false, accountId: "8" };
+  const state = { enabled: true, calls: 0, version: 1, generation: "9007199254740993", active: true, tokenVersion: 2, missing: false, accountId: "8",policy: null as null|{idleSeconds:number;absoluteSeconds:number}, inputs:[] as {key:string;value:unknown}[] };
   const tx = {} as sql.Transaction;
   const request = () => {
-    const req = { input: () => req, query: async (text: string) => {
+    const req = { input: (key:string,_type:unknown,value:unknown) => {state.inputs.push({key,value});return req;}, query: async (text: string) => {
       state.calls++;
+      if(text.includes("FROM uqp.SystemSetting"))return {recordset:state.policy?[{SettingValue:JSON.stringify(state.policy)}]:[]};
       return { recordset: state.missing ? [] : text.includes("AS AccountId") ? [{ AccountId: state.accountId }] : text.includes("c.SecretHash")
         ? [{ Id: 7, CredentialVersion: state.version, Generation: state.generation, SecretHash: hashDeviceSecret(credential.split(".")[1]!) }]
         : [{ UserId: 8, TokenVersion: 2, PinVersion: 3, Username: "synthetic", DisplayName: "Synthetic",
@@ -54,4 +55,14 @@ test("database-resolved account ID binds username aliases to one bucket; unknown
 test("PIN session idle and absolute lifetimes match approved policy", () => {
   assert.equal(pinIdleSeconds, 180);
   assert.equal(pinAbsoluteSeconds, 8 * 60 * 60);
+});
+
+test("configured session idle and absolute seconds flow to SQL and invalid policy fails closed",async()=>{
+ const f=fixture();f.state.policy={idleSeconds:300,absoluteSeconds:3600};
+ const actor=await f.sessions.read(token,credential,f.tx);assert.equal(actor?.idleSeconds,300);
+ assert.ok(f.state.inputs.some(i=>i.key==="idleSeconds"&&i.value===300));
+ await f.sessions.insert(token,credential,{workstationId:7,credentialVersion:1,generation:"9007199254740993"},{Id:8,TokenVersion:2,PinVersion:3},f.tx);
+ assert.ok(f.state.inputs.some(i=>i.key==="absoluteSeconds"&&i.value===3600));
+ f.state.policy={idleSeconds:9999,absoluteSeconds:3600};
+ await assert.rejects(f.sessions.read(token,credential,f.tx),/PIN_SESSION_POLICY_INVALID/);
 });
