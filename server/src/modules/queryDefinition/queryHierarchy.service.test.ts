@@ -95,3 +95,26 @@ test("manager-approved hierarchy supports parent/child mappings without requirin
  await assert.rejects(f.service.act(1,root.contextId,"a",f.identity,{kind:"PAGE",controls:hierarchyPageSchema.parse({})},f.meta));
  assert.equal(f.state.pages.length,2);
 });
+
+test("explicitly approved PIN hierarchy can navigate and cannot administer or reuse another session context",async()=>{
+ const f=hierarchyFixture();f.state.managerApproved=true;f.state.pinApproved=true;f.state.pin=true;
+ await assert.rejects(f.service.create(1,"jwt",{},f.identity,f.meta),/PIN_HIERARCHY_NOT_VERIFIED/);
+ await assert.rejects(f.pinService.validate(1,graph(),f.identity),/FORBIDDEN/);
+ const root:any=await f.pinService.create(1,"pin-A",{},f.identity,f.meta);
+ const child:any=await f.pinService.act(1,root.contextId,"pin-A",f.identity,{kind:"NAVIGATE",edge:"open",rowRef:root.rowRefs[0]},f.meta);
+ assert.equal(child.depth,2);assert.equal(f.state.successes,2);
+ await assert.rejects(f.pinService.act(1,root.contextId,"pin-B",f.identity,{kind:"BACK"},f.meta),/CONTEXT_NOT_FOUND/);
+ f.state.pinGeneration="2";
+ await assert.rejects(f.pinService.act(1,root.contextId,"pin-A",f.identity,{kind:"BACK"},f.meta));
+ assert.equal(f.state.successes,2);
+});
+test("a child without independent PIN approval never executes; a switch during delivery cannot expose old rows",async()=>{
+ const f=hierarchyFixture();f.state.managerApproved=true;f.state.pinApproved=true;f.state.pin=true;
+ const root:any=await f.pinService.create(1,"a",{},f.identity,f.meta);f.state.pinDenied=2;
+ await assert.rejects(f.pinService.act(1,root.contextId,"a",f.identity,{kind:"NAVIGATE",edge:"open",rowRef:root.rowRefs[0]},f.meta));
+ assert.equal(f.state.pages.length,1);
+ f.state.pinDenied=0;const next:any=await f.pinService.create(1,"a",{},f.identity,f.meta);
+ f.state.afterPage=()=>{f.state.pinGeneration="3";};
+ await assert.rejects(f.pinService.act(1,next.contextId,"a",f.identity,{kind:"PAGE",controls:hierarchyPageSchema.parse({})},f.meta));
+ assert.equal(f.state.successes,2);
+});
