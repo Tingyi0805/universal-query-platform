@@ -7,13 +7,16 @@ import { workstationSessions } from "./workstationSession.repository.js";
 import { credentialCookie, sessionCookie } from "./workstationCookies.js";
 import { createQueryDelivery, defaultQueryDeliveryDependencies, QueryDeliveryError } from "../queryDefinition/queryDelivery.js";
 import { defaultQueryRuntimeDependencies } from "../queryDefinition/queryRuntime.routes.js";
+import { hierarchyRouteDependencies } from "../queryDefinition/queryHierarchy.routes.js";
+import { hierarchyFixture } from "../queryDefinition/queryHierarchy.testFixture.js";
 const credential = `12345678-1234-4234-8234-123456789abc.${Buffer.alloc(32, 7).toString("base64url")}`;
 const token = `12345678-1234-4234-8234-123456789abd.${Buffer.alloc(32, 8).toString("base64url")}`;
-async function fixture(run: (f: { state: { active: boolean; phase: string; successes: number; failures: number; executes: number };
-  request: (path: string, method?: string, cookie?: string) => Promise<Response> }) => Promise<void>) {
-  const state = { active: true, phase: "", successes: 0, failures: 0, executes: 0 };
+async function fixture(run: (f: { state: { active: boolean; phase: string; successes: number; failures: number; executes: number; generation:string };
+  request: (path: string, method?: string, cookie?: string, body?:unknown) => Promise<Response> }) => Promise<void>) {
+  const state = { active: true, phase: "", successes: 0, failures: 0, executes: 0,generation:"2" };
+  const hierarchy=hierarchyFixture();hierarchy.state.managerApproved=true;hierarchy.state.pinApproved=true;
   const sessions = { ...workstationSessions, read: async () => state.active ? {
-    workstationId: 7, credentialVersion: 1, generation: "2", userId: 8, username: "synthetic", displayName: "Synthetic",
+    workstationId: 7, credentialVersion: 1, generation: state.generation, userId: 8, username: "synthetic", displayName: "Synthetic",
     tokenVersion: 1, pinVersion: 1, permissions: ["VIEW_QUERY", "EXECUTE_QUERY"], sessionId: "B", authMethod: "PIN" as const,
   } : null };
   const query = { id: 4, datasetId: 7, name: "Rooms", code: "ROOMS", isPublished: true, isActive: true, isArchived: false, canView: true, canExecute: true };
@@ -29,20 +32,20 @@ async function fixture(run: (f: { state: { active: boolean; phase: string; succe
   });
   const app = express(); app.use(express.json());
   app.use(createWorkstationQueryRouter(sessions, { ...defaultQueryRuntimeDependencies, delivery,
-    listAccessibleQueries: async () => [query] as never, listDatasetParameters: async () => [], startAudit: async () => 1,
+    listAccessibleQueries: async () => [query,{...query,id:2,showInPortal:false}] as never, listDatasetParameters: async () => [], startAudit: async () => 1,
     finalizeDeliveryAudit: async (_id, _stats, validate) => {
       if (state.phase === "audit") state.active = false;
       await validate({} as never); state.successes++;
       if (state.phase === "after-audit") state.active = false;
     }, completeAuditFailure: async () => { state.failures++; },
-  }));
+  },undefined,{...hierarchyRouteDependencies,store:hierarchy.deps.store,service:hierarchy.pinService}));
   app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     res.status(error instanceof QueryDeliveryError ? error.status : 503).json({ error: { code: "REFUSED" } });
   });
   const server = createServer(app); await new Promise<void>(r => server.listen(0, "127.0.0.1", r));
   const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-  try { await run({ state, request: (path, method = "GET", cookie = `${credentialCookie}=${credential}; ${sessionCookie}=${token}`) => fetch(base + path, {
-    method, headers: { "content-type": "application/json", cookie }, ...(method === "POST" ? { body: JSON.stringify({ values: {} }) } : {}),
+  try { await run({ state, request: (path, method = "GET", cookie = `${credentialCookie}=${credential}; ${sessionCookie}=${token}`,body:unknown={values:{}}) => fetch(base + path, {
+    method, headers: { "content-type": "application/json", cookie }, ...(method === "POST"||method==="PUT"||method==="DELETE" ? { body: JSON.stringify(body) } : {}),
   }) }); } finally { server.closeAllConnections(); await new Promise<void>(r => server.close(() => r())); }
 }
 test("PIN query HTTP uses existing delivery masking and exposes only permitted runtime endpoints", () => fixture(async f => {
@@ -58,4 +61,21 @@ test("PIN revocation during SQL, final Audit and after Audit suppresses all old 
     assert.ok(!(await response.text()).includes("NEVER-DELIVER"));
   }
   assert.equal(f.state.failures, 3);
+}));
+
+test("PIN HTTP exposes hierarchy runtime only, hidden child absent in launcher, changed generation cannot use old context",()=>fixture(async f=>{
+  const list=await f.request("/");assert.equal(list.status,200);
+  assert.deepEqual((await list.json()).queries.map((q:any)=>q.id),[4]);
+  for(const path of ["/1/hierarchy/configuration","/1/hierarchy/options"])assert.equal((await f.request(path)).status,403);
+  assert.equal((await f.request("/1/hierarchy/configuration","PUT",undefined,{})).status,403);
+  assert.equal((await f.request("/1/hierarchy/contexts","POST","")).status,401);
+  const capability=await f.request("/1/hierarchy/capabilities");assert.equal(capability.status,200);assert.equal((await capability.json()).available,true);
+  const created=await f.request("/1/hierarchy/contexts","POST");assert.equal(created.status,200);
+  const root=await created.json() as any;
+  assert.equal(root.depth,1);
+  const child=await f.request(`/1/hierarchy/contexts/${root.contextId}/navigate`,"POST",undefined,{edge:"open",rowRef:root.rowRefs[0]});
+  assert.equal(child.status,200);assert.equal((await child.json()).depth,2);
+  f.state.generation="3";
+  const old=await f.request(`/1/hierarchy/contexts/${root.contextId}/back`,"POST",undefined,{});
+  assert.equal(old.status,404);assert.doesNotMatch(await old.text(),/rowRefs|王○/);
 }));
