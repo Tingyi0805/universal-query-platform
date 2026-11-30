@@ -4,7 +4,7 @@ import sql from "mssql";
 import { createWorkstationManagementRepository } from "./workstationManagement.repository.js";
 function fixture() {
   const state = {
-    ready: true, lifecycle: false,
+    ready: true, lifecycle: false, pinRuntime:true, pinAdmin:true, pinAudience:true,
     failOn: "",
     queries: [] as { text: string; values: Record<string, unknown> }[],
     begins: 0,
@@ -15,6 +15,7 @@ function fixture() {
         Id: 1,
         WorkstationCode: "SYNTHETIC",
         IsActive: true,
+        PinLoginEnabled:false,
         PurposeCode: "SHARED_QUERY",
         CredentialVersion: 4,
         RetiredAtUtc: null as string | null,
@@ -65,6 +66,8 @@ function fixture() {
               ],
             ],
           };
+        if(text.includes("r.Code=N'SYSTEM_ADMIN'"))return {recordset:state.pinAdmin?[{Id:5}]:[]};
+        if(text.includes("SELECT TOP(1) u.Id FROM uqp.AppUser"))return {recordset:state.pinAudience?[{Id:1}]:[]};
         if (text.includes("SELECT Id FROM uqp.AppUser"))
           return {
             recordset: (JSON.parse(String(values.users)) as number[]).map(
@@ -101,9 +104,11 @@ function fixture() {
         }
         if (text.includes("CredentialVersion=CredentialVersion+1")) {
           db.station.CredentialVersion++;
+          db.station.PinLoginEnabled=false;
           db.credentials = true;
           db.sessions = true;
         }
+        if(text.includes("SET PinLoginEnabled=1"))db.station.PinLoginEnabled=true;
         if (text.includes("TokenHash=")) db.deviceRevoked = true;
         if (text.includes("DELETE FROM uqp.SharedWorkstation WHERE"))
           db.deleted = true;
@@ -133,6 +138,7 @@ function fixture() {
     transaction: () => tx,
     request: () => request(true),
     legacyList: async () => [],
+    pinRuntimeReady:()=>state.pinRuntime,
   });
   return { state, repo };
 }
@@ -306,4 +312,23 @@ test("lifecycle workstation revocation clears proof/grants, rotates hash and nev
  const sql=f.state.queries.find(q=>q.text.includes("UPDATE uqp.DashboardDisplayDevice"))!.text;
  assert.match(sql,/SuspendedAtUtc=NULL,ReenrollmentRequired=NULL,QueryModeGrantVersion=NULL,DelegatorTokenVersion=NULL/);
  assert.match(sql,/CRYPT_GEN_RANDOM\(32\)/);assert.match(sql,/RevokedAtUtc IS NULL AND ArchivedAtUtc IS NULL/);assert.equal(f.state.commits,1);
+});
+
+test("PIN activation requires administrator, active shared purpose, runtime, schema and audience",async()=>{
+ for(const [field,code] of [["pinAdmin","WORKSTATION_PIN_ADMIN_REQUIRED"],["pinRuntime","WORKSTATION_PIN_RUNTIME_REQUIRED"],["pinAudience","WORKSTATION_PIN_AUDIENCE_REQUIRED"]] as const){
+  const f=fixture();f.state[field]=false;
+  await assert.rejects(f.repo.setPinEnabled(1,{enabled:true,expectedVersion:4},5),new RegExp(code));
+  assert.equal(f.state.commits,0);assert.equal(f.state.database.station.PinLoginEnabled,false);
+ }
+ const f=fixture();await f.repo.setPinEnabled(1,{enabled:true,expectedVersion:4},5);
+ assert.equal(f.state.database.station.PinLoginEnabled,true);assert.equal(f.state.database.station.CredentialVersion,5);
+ assert.equal(f.state.database.credentials,true);assert.equal(f.state.database.sessions,true);assert.equal(f.state.database.deviceRevoked,false);
+ await assert.rejects(f.repo.setPinEnabled(1,{enabled:false,expectedVersion:4},5),/WORKSTATION_VERSION_STALE/);
+ await f.repo.setPinEnabled(1,{enabled:false,expectedVersion:5},5);
+ assert.equal(f.state.database.station.PinLoginEnabled,false);
+ assert.deepEqual(f.state.database.audits,["WORKSTATION_PIN_ACCESS_CHANGED","WORKSTATION_PIN_ACCESS_CHANGED"]);
+ const failed=fixture();failed.state.failOn="INSERT INTO uqp.AuditLog";
+ await assert.rejects(failed.repo.setPinEnabled(1,{enabled:true,expectedVersion:4},5));
+ assert.equal(failed.state.database.station.PinLoginEnabled,false);
+ assert.equal(failed.state.database.station.CredentialVersion,4);
 });
