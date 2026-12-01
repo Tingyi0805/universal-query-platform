@@ -69,6 +69,169 @@ jobs:
           Copy-Item 'server\node_modules' "$out\payload\server\node_modules" -Recurse
           Copy-Item 'server\package.json' "$out\payload\server\package.json"
           Copy-Item 'client\dist' "$out\payload\client\dist" -Recurse
+          $commit=(git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -or $commit -cnotmatch '^[a-f0-9]{40}
+          $pinPrefix=@'
+          /*
+          TEST ENVIRONMENT ONLY. Existing EINOV-VPN / UniversalQueryPlatform.
+          Verify a current database backup and stop UQP before executing in SSMS.
+          Original 927 migration body follows unchanged. No runtime enablement.
+          */
+          SET NOCOUNT ON;
+          SET XACT_ABORT ON;
+          IF @@SERVERNAME <> N'EINOV-VPN' OR DB_NAME() <> N'UniversalQueryPlatform'
+              THROW 51927, 'PIN_TEST_TARGET_MISMATCH', 1;
+          IF @@TRANCOUNT <> 0
+              THROW 51927, 'PIN_TEST_EXTERNAL_TRANSACTION_NOT_ALLOWED', 1;
+          IF OBJECT_ID(N'uqp.SchemaMigration',N'U') IS NULL
+              THROW 51927, 'PIN_TEST_MIGRATION_LEDGER_REQUIRED', 1;
+          BEGIN TRY
+              BEGIN TRANSACTION;
+              DECLARE @pinMigrationRecorded bit=CASE WHEN EXISTS (
+                SELECT 1 FROM uqp.SchemaMigration WITH(UPDLOCK,HOLDLOCK)
+                WHERE FileName=N'927_workstation_pin_runtime.sql'
+              ) THEN 1 ELSE 0 END;
+              IF @pinMigrationRecorded=1 AND (COL_LENGTH(N'uqp.SharedWorkstation',N'SwitchVersion') IS NULL
+                OR OBJECT_ID(N'uqp.WorkstationPinAttemptBucket',N'U') IS NULL)
+                  THROW 51927, 'PIN_RECORDED_SCHEMA_INVALID', 1;
+          '@
+          $pinSuffix=@'
+              IF @pinMigrationRecorded=0
+                  INSERT INTO uqp.SchemaMigration(FileName) VALUES(N'927_workstation_pin_runtime.sql');
+              COMMIT TRANSACTION;
+              SELECT N'PIN_TEST_927_PASS' AS Result, @@SERVERNAME AS ServerName, DB_NAME() AS DatabaseName;
+          END TRY
+          BEGIN CATCH
+              IF XACT_STATE()<>0 ROLLBACK TRANSACTION;
+              THROW;
+          END CATCH;
+          '@
+          $pinMigration=Get-Content -LiteralPath 'database\migrations\927_workstation_pin_runtime.sql' -Raw
+          ($pinPrefix+"`r`n"+$pinMigration+"`r`n"+$pinSuffix) | Set-Content -LiteralPath "$out\sql\927_Existing_UQP_TestDB_WorkstationPin.sql" -Encoding utf8
+          Copy-Item 'tools\operator\929_Existing_UQP_TestDB.sql.txt' "$out\sql\929_Existing_UQP_TestDB.sql"
+          Copy-Item 'tools\operator\930_Existing_UQP_TestDB_PortalVisibility.sql.txt' "$out\sql\930_Existing_UQP_TestDB_PortalVisibility.sql"
+          Copy-Item 'tools\operator\Update-UQP-PR99-PR100-Test-v2.ps1' "$out\Update-UQP-PR99-PR100-Test-v2.ps1"
+          @'
+          PR99+PR100 DIRECT test package V2. One GitHub download ZIP, no nested ZIP.
+          DO NOT USE on production/hospital systems.
+          1. Rename the previous extracted directory, then extract this exact run ZIP to C:\UQP_Update\PR99_PR100_V2, NOT C:\UQP. Check BUILD-INFO.json commit and asset names against the release instructions.
+          2. Back up existing EINOV-VPN / UniversalQueryPlatform TEST database.
+          3. Manually run sql/929_Existing_UQP_TestDB.sql in SSMS on that exact DB.
+             If 929 already exists, skip 929.
+             Manually run sql/930_Existing_UQP_TestDB_PortalVisibility.sql once on the verified test DB; existing Query visibility defaults to enabled.
+          4. Stop ONLY UQP server on Port 3200 with its existing service mechanism.
+             For shared PIN workstation tests only, after the backup and exact target check, manually run sql/927_Existing_UQP_TestDB_WorkstationPin.sql. It verifies the existing 927 catalog and records its migration if needed. No other migration is run.
+             PIN Runtime remains disabled until explicit HTTPS origin, external pepper and authorized workstation configuration are set separately. Do not put secrets in the ZIP or enable PIN on a production site.
+          5. Run in PowerShell:
+             & 'C:\UQP_Update\PR99_PR100_V2\Update-UQP-PR99-PR100-Test-v2.ps1' -IConfirmThisIsTestOnly
+          6. Restart your existing UQP normally, using the unchanged original URL.
+             On the IIS host, verify site UQP points to C:\UQP\client\dist and has its dedicated pool UQP.
+             In the approved test maintenance window, restart only that site/pool: Stop-Website -Name UQP; Restart-WebAppPool -Name UQP; Start-Website -Name UQP.
+             Verify the HTTPS index references the JS and CSS recorded in BUILD-INFO.json; do not use iisreset.
+             Ensure the preserved site SPA rewrite allowlist includes workstation. Do not overwrite custom site configuration.
+          .env, database name, port, SQL credentials and IIS web.config preserved.
+          CHART gates remain OFF; no automatic 929 installation or production approval.
+          '@ | Set-Content "$out\README-START-HERE.txt" -Encoding utf8
+          foreach ($f in @('payload\server\dist\server.js',
+            'payload\server\node_modules','payload\server\package.json',
+            'payload\client\dist\index.html','sql\929_Existing_UQP_TestDB.sql',
+            'sql\930_Existing_UQP_TestDB_PortalVisibility.sql','sql\927_Existing_UQP_TestDB_WorkstationPin.sql',
+            'Update-UQP-PR99-PR100-Test-v2.ps1','BUILD-INFO.json')) {
+            if (!(Test-Path (Join-Path $out $f))) { throw "PACKAGE_PATH_MISSING:$f" }
+          }
+          # Node vendor modules may legitimately ship .zip/.env fixtures. Never
+          # package OUR server/client env, deployment web.config, or a second ZIP
+          # at the artifact root (the previous broad recursive filter was invalid).
+          $blocked = @(
+            "$out\payload\server\.env",
+            "$out\payload\server\.env.production",
+            "$out\payload\client\dist\.env",
+            "$out\payload\client\dist\web.config",
+            "$out\.env",
+            "$out\.env.production"
+          )
+          foreach ($bad in $blocked) {
+            if (Test-Path -LiteralPath $bad) { throw "PACKAGE_FORBIDDEN_CONFIGURATION:$bad" }
+          }
+          if (@(Get-ChildItem -LiteralPath $out -File -Filter '*.zip').Count -gt 0) {
+            throw 'PACKAGE_CONTAINS_SECOND_ZIP'
+          }
+          $parseErrors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile(
+             (Join-Path $out 'Update-UQP-PR99-PR100-Test-v2.ps1'),[ref]$null,[ref]$parseErrors)
+          if ($parseErrors.Count) { throw "UPDATE_SCRIPT_SYNTAX_FAILED:$($parseErrors[0])" }
+          $list=@(Get-ChildItem -LiteralPath $out -Recurse -File -Force |
+            Sort-Object FullName | ForEach-Object {
+              [pscustomobject]@{Path=$_.FullName.Substring($out.Length+1).Replace('\','/');
+                SHA256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
+            })
+          $list | Export-Csv -LiteralPath "$out\SHA256SUMS.csv" -NoTypeInformation -Encoding utf8
+          Write-Host "PR99_PR100_V2_PACKAGE_MANIFEST_CREATED:files=$($list.Count)"
+      - name: Upload one-layer Windows test package
+        uses: actions/upload-artifact@v4
+        with:
+          name: uqp-pr99-pr100-direct-test-v2
+          path: direct-package/
+          retention-days: 14
+          include-hidden-files: true
+          compression-level: 6
+          if-no-files-found: error
+      - name: Download artifact to verify actual ZIP contents
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # GitHub artifact listing can lag a successful upload by several seconds.
+          # Download the uploaded ZIP from the SAME run and retain full readback hashing.
+          $ErrorActionPreference = 'Stop'
+          $ok = $false
+          for ($attempt=1; $attempt -le 8; $attempt++) {
+            Remove-Item -LiteralPath 'artifact-readback' -Recurse -Force -ErrorAction SilentlyContinue
+            gh run download $env:GITHUB_RUN_ID --repo $env:GITHUB_REPOSITORY --name 'uqp-pr99-pr100-direct-test-v2' --dir 'artifact-readback'
+            if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+            if ($attempt -lt 8) { Start-Sleep -Seconds 5 }
+          }
+          if (-not $ok) { throw 'ARTIFACT_READBACK_DOWNLOAD_FAILED' }
+      - name: Verify downloaded layout and all SHA256 file hashes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=(Resolve-Path 'artifact-readback').Path
+          $m=Join-Path $root 'SHA256SUMS.csv'
+          if (!(Test-Path -LiteralPath $m)) { throw 'ARTIFACT_MANIFEST_MISSING' }
+          $list=@(Import-Csv -LiteralPath $m)
+          $files=@(Get-ChildItem -LiteralPath $root -Recurse -File -Force | Where-Object { $_.FullName -ne $m })
+          if ($list.Count -lt 100 -or $files.Count -ne $list.Count) { throw 'ARTIFACT_FILE_COUNT_MISMATCH' }
+          $paths=[System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+          foreach ($entry in $list) {
+            $rel=[string]$entry.Path
+            if (-not $paths.Add($rel)) { throw "ARTIFACT_DUPLICATE_PATH:$rel" }
+            if ($rel.StartsWith('/') -or $rel.StartsWith('\') -or $rel -match '(^|[\/])\.\.([\/]|$)' -or $rel -match '^[A-Za-z]:') {
+              throw 'ARTIFACT_UNSAFE_PATH'
+            }
+            $p=Join-Path $root ($rel -replace '/', '\')
+            if (!(Test-Path -LiteralPath $p -PathType Leaf)) { throw "ARTIFACT_FILE_MISSING:$rel" }
+            $got=(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($got -ne ([string]$entry.SHA256).ToLowerInvariant()) { throw "ARTIFACT_SHA256_MISMATCH:$rel" }
+          }
+          foreach ($rel in @('payload\server\dist\server.js','payload\client\dist\index.html',
+              'Update-UQP-PR99-PR100-Test-v2.ps1','BUILD-INFO.json','sql\929_Existing_UQP_TestDB.sql','sql\930_Existing_UQP_TestDB_PortalVisibility.sql','sql\927_Existing_UQP_TestDB_WorkstationPin.sql')) {
+            if (!(Test-Path (Join-Path $root $rel))) { throw "ARTIFACT_REQUIRED_PATH_MISSING:$rel" }
+          }
+          if (@(Get-ChildItem -LiteralPath $root -File -Filter '*.zip').Count -gt 0) {
+            throw 'ARTIFACT_SECOND_UPDATE_ZIP_FOUND'
+          }
+          Write-Host "PR99_PR100_V2_DIRECT_ARTIFACT_READBACK_PASS:files=$($list.Count)"
+) { throw 'PACKAGE_COMMIT_INVALID' }
+          $html=Get-Content -LiteralPath "$out\payload\client\dist\index.html" -Raw
+          $assets=@([regex]::Matches($html,'(?:src|href)="/(assets/index-[A-Za-z0-9_-]+\.(?:js|css))"') | ForEach-Object { $_.Groups[1].Value })
+          if (@($assets | Where-Object { $_ -like '*.js' }).Count -ne 1 -or @($assets | Where-Object { $_ -like '*.css' }).Count -ne 1) { throw 'PACKAGE_INDEX_ASSET_INVALID' }
+          foreach ($asset in $assets) {
+            if (!(Test-Path -LiteralPath (Join-Path "$out\payload\client\dist" $asset) -PathType Leaf)) { throw "PACKAGE_INDEX_ASSET_MISSING:$asset" }
+          }
+          [ordered]@{commit=$commit;runId=$env:GITHUB_RUN_ID;assets=$assets} | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath "$out\BUILD-INFO.json" -Encoding utf8
+          Write-Host "PR99_PR100_PACKAGE_COMMIT:$commit"
+          Write-Host "PR99_PR100_PACKAGE_ASSETS:$($assets -join ',')"
           $pinPrefix=@'
           /*
           TEST ENVIRONMENT ONLY. Existing EINOV-VPN / UniversalQueryPlatform.
