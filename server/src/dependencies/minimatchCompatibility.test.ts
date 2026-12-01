@@ -69,9 +69,9 @@ test("compat streaming XLSX uses actual Archiver and unzipper.Parse(forceStream)
   for await(const row of ws){assert.equal(row.getCell(1).value,`合○資料${count}`);assert.equal(row.getCell(2).value,count+0.25);assert.equal((row.getCell(3).value as Date).toISOString(),date.toISOString());count++;}
  }assert.equal(count,120);
 });
-test("security all installed matcher paths resolve to 11.0.3, with actual caller exports",()=>{
+test("security installed glob and matcher paths resolve to the verified patched versions, with actual caller exports",()=>{
  assert.equal(excel("exceljs/package.json").version,"4.4.0");assert.equal(archiveRequire("archiver/package.json").version,"5.3.2");assert.equal(excel("unzipper/package.json").version,"0.12.5");
- for(const utility of utilities){assert.equal(utility("glob/package.json").version,"14.0.3");const matcher=createRequire(utility.resolve("glob"));assert.equal(matcher("minimatch/package.json").version,"11.0.3");assert.equal(typeof utility("glob").sync,"function");}
+ for(const utility of utilities){assert.equal(utility("glob/package.json").version,"14.0.6");const matcher=createRequire(utility.resolve("glob"));assert.equal(matcher("minimatch/package.json").version,"11.0.10");assert.equal(typeof utility("glob").sync,"function");}
  assert.equal(readdirRequire("minimatch/package.json").version,"11.0.3");assert.equal(typeof readdirRequire("minimatch").Minimatch,"function");
 });
 test("security amplified globparts pattern completes in a bounded child using the actual patched matcher",async()=>{

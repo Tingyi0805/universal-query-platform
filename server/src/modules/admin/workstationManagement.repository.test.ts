@@ -85,8 +85,10 @@ function fixture() {
           };
         if (text.includes("SELECT Kind,Revision"))
           return { recordset: [{ Kind: "DEPARTMENT", Revision: 1 }] };
-        if (text.includes("SELECT wa.WorkstationId,"))
+        if (text.includes("SELECT wa.WorkstationId,")) {
+          assert.match(text,/w\.PinLoginEnabled/);
           return { recordset: [{ ...db.station, WorkstationId: 1 }] };
+        }
         if (text.startsWith("SELECT SharedWorkstationId"))
           return { recordset: [{ SharedWorkstationId: null }] };
         if (text.startsWith("SELECT Id FROM uqp.DashboardDisplayDevice"))
@@ -98,7 +100,7 @@ function fixture() {
           db.station.RetiredAtUtc = "retired";
           db.station.IsActive = false;
         }
-        if (text.includes("SET DisplayName=@name")) {
+        if (text.includes("UPDATE uqp.SharedWorkstation SET DisplayName=@name")) {
           db.station.IsActive = Boolean(values.active);
           db.station.PurposeCode = String(values.purpose);
         }
