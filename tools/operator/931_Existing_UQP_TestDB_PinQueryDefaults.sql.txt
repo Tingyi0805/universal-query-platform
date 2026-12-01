@@ -38,10 +38,10 @@ BEGIN TRY
    CONSTRAINT FK_WorkstationPinQueryDefault_Query FOREIGN KEY(QueryDefinitionId) REFERENCES uqp.QueryDefinition(Id) ON DELETE SET NULL
   );
  END;
- IF COL_LENGTH(N'uqp.UserPinQueryDefault',N'QueryDefinitionId')<>8
- OR COL_LENGTH(N'uqp.WorkstationPinQueryDefault',N'QueryDefinitionId')<>8
- OR COL_LENGTH(N'uqp.WorkstationPinQueryDefault',N'PreferenceMode')<>40
- OR COL_LENGTH(N'uqp.WorkstationPinQueryDefault',N'Revision')<>4
+ IF ISNULL(COL_LENGTH(N'uqp.UserPinQueryDefault',N'QueryDefinitionId'),-1)<>8
+ OR ISNULL(COL_LENGTH(N'uqp.WorkstationPinQueryDefault',N'QueryDefinitionId'),-1)<>8
+ OR ISNULL(COL_LENGTH(N'uqp.WorkstationPinQueryDefault',N'PreferenceMode'),-1)<>40
+ OR ISNULL(COL_LENGTH(N'uqp.WorkstationPinQueryDefault',N'Revision'),-1)<>4
  OR NOT EXISTS (SELECT 1 FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID(N'uqp.WorkstationPinQueryDefault') AND name=N'CK_WorkstationPinQueryDefault_Mode' AND is_disabled=0 AND is_not_trusted=0)
     THROW 51931,'PIN_DEFAULTS_SCHEMA_MISMATCH',1;
  COMMIT;

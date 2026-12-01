@@ -3,6 +3,7 @@ import { z } from "zod";
 import { requirePermission } from "../auth/auth.middleware.js";
 import { withErrorModule } from "../../middleware/safeErrorDiagnostic.js";
 import { workstationManagement } from "./workstationManagement.repository.js";
+import {defaultModes,workstationQueryDefaults} from "../auth/workstationQueryDefaults.js";
 import {
   grantSchema,
   metadataSchema,
@@ -51,9 +52,13 @@ const expected = new Set([
   "WORKSTATION_PIN_SCHEMA_REQUIRED",
   "WORKSTATION_PIN_AUDIENCE_REQUIRED",
   "PLATFORM_DB_NOT_CONFIGURED",
+  "PIN_DEFAULTS_SCHEMA_REQUIRED",
+  "PIN_DEFAULTS_REVISION_STALE",
+  "PIN_DEFAULTS_QUERY_INVALID",
 ]);
 export function createWorkstationManagementRouter(
   deps = workstationManagement,
+  preferences = workstationQueryDefaults,
 ) {
   const router = Router();
   router.use(requirePermission("MANAGE_USERS"));
@@ -145,6 +150,13 @@ export function createWorkstationManagementRouter(
     const input=z.object({expectedVersion:positiveId,confirmReplacement:z.literal(true)}).strict().parse(req.body);
     const issued=await deps.issuePinPairing(id.parse(req.params.id),input.expectedVersion,req.authUser!.id);
     res.status(201).json(issued);
+  });
+  route("get","/shared-workstations/:id/pin-query-default",async(req,res)=>{
+    res.json(await preferences.adminRead(id.parse(req.params.id),req.authUser!.id));
+  });
+  route("put","/shared-workstations/:id/pin-query-default",async(req,res)=>{
+    const input=z.object({mode:z.enum(defaultModes),queryId:positiveId.nullable(),expectedRevision:z.number().int().min(0).max(2147483647)}).strict().parse(req.body);
+    res.json({status:"OK",device:await preferences.adminSave(id.parse(req.params.id),req.authUser!.id,input)});
   });
   route("post", "/shared-workstations/:id/retire", async (req, res) => {
     await deps.retire(

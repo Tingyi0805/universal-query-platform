@@ -1,5 +1,7 @@
 import { Router, type Request } from "express";
 import type sql from "mssql";
+import {z} from "zod";
+import {workstationQueryDefaults,emptyQueryDefaults,resolveQueryDefault,assertFixedQueryDefault} from "./workstationQueryDefaults.js";
 import { QueryDeliveryError, type RuntimeIdentity } from "../queryDefinition/queryDelivery.js";
 import { createQueryRuntimeRouter, defaultQueryRuntimeDependencies } from "../queryDefinition/queryRuntime.routes.js";
 import { workstationSessions } from "./workstationSession.repository.js";
@@ -12,30 +14,43 @@ import { pinQueryHierarchyService } from "../queryDefinition/queryHierarchy.serv
 export function createWorkstationQueryRouter(sessions = workstationSessions,
   deps = defaultQueryRuntimeDependencies,
   managerDelivery = deps === defaultQueryRuntimeDependencies ? createManagerApprovedQueryDelivery(undefined,true) : undefined,
-  hierarchyDeps = {...hierarchyRouteDependencies,service:pinQueryHierarchyService}) {
+  hierarchyDeps = {...hierarchyRouteDependencies,service:pinQueryHierarchyService},
+  preferences = sessions===workstationSessions && deps===defaultQueryRuntimeDependencies ? workstationQueryDefaults : undefined) {
   const router = Router();
-  const identity = async (req: Request, tx?: sql.Transaction): Promise<RuntimeIdentity> => {
+  const readActor = async (req: Request, tx?: sql.Transaction) => {
     const credential = readOpaqueCookie(req.headers.cookie, credentialCookie), token = readOpaqueCookie(req.headers.cookie, sessionCookie);
     const actor = credential && token ? await sessions.read(token, credential, tx) : null;
     if (!actor) throw new QueryDeliveryError("PIN_SESSION_INVALID", 401);
+    return actor;
+  };
+  const identity = async (req: Request, tx?: sql.Transaction): Promise<RuntimeIdentity> => {
+    const actor=await readActor(req,tx);
+    const root=/^\/(\d+)(?:\/|$)/.exec(req.path);
+    if(root&&preferences)assertFixedQueryDefault(await preferences.readDevice(actor.workstationId,tx),Number(root[1]));
     return { userId: actor.userId, tokenVersion: actor.tokenVersion, permissions: actor.permissions,
       pinSession: { sessionId: actor.sessionId, generation: actor.generation, credentialVersion: actor.credentialVersion, pinVersion: actor.pinVersion } };
   };
   const delivery = deps.delivery;
+  const openView=(id:number,req:Request)=>{
+    const verify=(tx?:sql.Transaction)=>identity(req,tx);
+    return delivery.open(id,"VIEW",verify).catch(error=>{
+      if(error instanceof DatasetDeliverySnapshotError&&error.code==="DATASET_DELIVERY_POLICY_UNCONFIRMED"&&managerDelivery)return managerDelivery.open(id,"VIEW",verify);
+      throw error;
+    });
+  };
   router.get("/", async (req, res, next) => {
     try {
       const actor = await identity(req);
+      const binding=await readActor(req);
+      if(binding.sessionId!==actor.pinSession?.sessionId)throw new QueryDeliveryError("PIN_SESSION_INVALID",401);
+      const prefs=preferences?await preferences.read(binding.workstationId,actor.userId):emptyQueryDefaults();
       const queries = await deps.listAccessibleQueries(actor.userId);
       const safe: { id: number; code: string; name: string }[] = [];
       const contexts: {revalidate:(tx?:sql.Transaction)=>Promise<void>}[] = [];
       for (const query of queries) {
-        if(query.showInPortal===false)continue;
+        if(query.showInPortal===false||(prefs.device.mode==="FIXED"&&prefs.device.queryId!==query.id))continue;
         try {
-          const verify=(tx?:sql.Transaction)=>identity(req,tx);
-          const context = await delivery.open(query.id,"VIEW",verify).catch(error=>{
-            if(error instanceof DatasetDeliverySnapshotError&&error.code==="DATASET_DELIVERY_POLICY_UNCONFIRMED"&&managerDelivery)return managerDelivery.open(query.id,"VIEW",verify);
-            throw error;
-          });
+          const context = await openView(query.id,req);
           if (context.actor.pinSession?.sessionId !== actor.pinSession?.sessionId) throw new QueryDeliveryError("PIN_SESSION_INVALID", 401);
           safe.push({ id: context.query.id, code: context.query.code, name: context.query.name });
           contexts.push(context);
@@ -47,8 +62,30 @@ export function createWorkstationQueryRouter(sessions = workstationSessions,
       for (const context of contexts) await context.revalidate();
       const current = await identity(req);
       if (JSON.stringify(current) !== JSON.stringify(actor)) throw new QueryDeliveryError("PIN_SESSION_INVALID", 401);
-      res.json({ queries: safe });
+      if(preferences){const latest=await preferences.read(binding.workstationId,actor.userId);if(JSON.stringify(latest)!==JSON.stringify(prefs))throw new QueryDeliveryError("PIN_DEFAULTS_CHANGED",409);}
+      res.json({ queries: safe,defaults:resolveQueryDefault(prefs,safe.map(q=>q.id)) });
     } catch (error) { next(error); }
+  });
+  router.put("/default",async(req,res,next)=>{
+    try{
+      const input=z.object({queryId:z.number().int().positive().safe().nullable()}).strict().safeParse(req.body);
+      if(!input.success){res.status(400).json({error:{code:"VALIDATION_ERROR"}});return;}
+      if(!preferences){res.status(503).json({error:{code:"PIN_DEFAULTS_SCHEMA_REQUIRED"}});return;}
+      const actor=await readActor(req);
+      const queryId=input.data.queryId;
+      const same=(current:typeof actor)=>current.sessionId===actor.sessionId&&current.userId===actor.userId&&current.generation===actor.generation&&current.credentialVersion===actor.credentialVersion&&current.tokenVersion===actor.tokenVersion&&current.pinVersion===actor.pinVersion;
+      const check=async(tx?:sql.Transaction)=>{
+        const live=await readActor(req,tx);
+        if(!same(live))throw new QueryDeliveryError("PIN_SESSION_INVALID",401);
+        if((await preferences.readDevice(live.workstationId,tx)).mode==="FIXED")throw new QueryDeliveryError("PIN_FIXED_QUERY_REQUIRED",403);
+        if(queryId!==null&&!(await deps.listAccessibleQueries(live.userId,tx)).some(q=>q.id===queryId&&q.showInPortal!==false))throw new QueryDeliveryError("QUERY_DELIVERY_FORBIDDEN",403);
+      };
+      await check();
+      const context=queryId===null?null:await openView(queryId,req);
+      await preferences.savePersonal(actor.userId,queryId,async tx=>{await check(tx);if(context)await context.revalidate(tx);});
+      await check();
+      res.json({status:"OK",personalQueryId:queryId});
+    }catch(error){next(error);}
   });
   // Reuse the existing runtime's metadata, fixed options, QueryDelivery engine,
   // serialization and final Audit coordinator. PIN cannot reach favorites,

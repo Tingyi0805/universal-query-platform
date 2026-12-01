@@ -10,6 +10,7 @@ import { apiRequest } from "../api/client";
 import { useAuth } from "../auth/AuthContext";
 import { normalizeIds } from "../security/ids";
 import { WorkstationAudienceManager } from "../components/WorkstationAudienceManager";
+import {WorkstationQueryDefaultsPanel} from "../components/WorkstationQueryDefaultsPanel";
 import "./AdminUsersPage.css";
 import "./WorkstationManagement.css";
 type Workstation = {
@@ -611,6 +612,7 @@ export function SharedWorkstationsPage() {
             {pairing?.id===item.id&&<div role="status"><label>工作站配對憑證（僅此次顯示）<input readOnly value={pairing.token} autoComplete="off" spellCheck={false}/></label>
               <p>請在 10 分鐘內於核准裝置完成一次配對，使用後即失效；完成後清除此畫面。</p><button type="button" onClick={()=>setPairing(null)}>清除配對憑證</button></div>}
           </section>}
+          {ready&&item.purposeCode==="SHARED_QUERY"&&!item.retiredAtUtc&&<WorkstationQueryDefaultsPanel key={item.id} id={item.id} accessToken={accessToken}/>}
           {grantLoading ? (
             <p>授權載入中…</p>
           ) : (

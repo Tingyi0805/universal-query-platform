@@ -1,0 +1,37 @@
+import {useEffect,useRef,useState} from "react";
+import {apiRequest} from "../api/client";
+type Mode="PERSONAL_FIRST"|"DEVICE_FIRST"|"FIXED";
+type Settings={available:boolean;device:{mode:Mode;queryId:number|null;revision:number};queries:{id:number;code:string;name:string}[]};
+export function WorkstationQueryDefaultsPanel({id,accessToken}:{id:number;accessToken:string|null}){
+ const [data,setData]=useState<Settings|null>(null),[mode,setMode]=useState<Mode>("PERSONAL_FIRST"),[query,setQuery]=useState(""),[busy,setBusy]=useState(false),[message,setMessage]=useState("");
+ const epoch=useRef(0);const url="/admin/shared-workstations/"+id+"/pin-query-default";
+ useEffect(()=>{
+  const seq=++epoch.current,controller=new AbortController();setData(null);setBusy(false);setMessage("");
+  void apiRequest<Settings>(url,{signal:controller.signal},accessToken).then(next=>{
+   if(seq!==epoch.current)return;setData(next);if(next.available){setMode(next.device.mode);setQuery(next.device.queryId===null?"":String(next.device.queryId));}
+  }).catch(()=>{if(seq===epoch.current)setMessage("無法讀取裝置預設查詢。");});
+  return()=>{epoch.current++;controller.abort();};
+ },[url,accessToken]);
+ async function save(){
+  if(!data?.available||busy||(mode==="FIXED"&&!query))return;
+  if(mode==="FIXED"&&!window.confirm("固定查詢後，此工作站將不能切換其他查詢；未授權人員仍無法查詢。確定儲存？"))return;
+  const seq=epoch.current;setBusy(true);setMessage("");
+  try{
+   const response=await apiRequest<{device:Settings["device"]}>(url,{method:"PUT",body:JSON.stringify({mode,queryId:query?Number(query):null,expectedRevision:data.device.revision})},accessToken);
+   if(seq===epoch.current){setData(old=>old?{...old,device:response.device}:old);setMessage("已儲存，無須重新配對；下次登入套用。");}
+  }catch{if(seq===epoch.current)setMessage("儲存失敗，請重新選擇工作站並確認設定。");}
+  finally{if(seq===epoch.current)setBusy(false);}
+ }
+ return <section className="workstation-pin-admin" aria-label="裝置預設查詢">
+  <h3>裝置預設查詢</h3>
+  {!data?.available?<p>{message||"尚未啟用預設查詢資料庫設定（931），或無設定權限。"}</p>:<>
+   <label>裝置預設查詢<select value={query} disabled={busy} onChange={e=>setQuery(e.target.value)}><option value="">不設定</option>{data.queries.map(q=><option key={q.id} value={q.id}>{q.name}（{q.code}）</option>)}</select></label>
+   <label>預設優先順序<select value={mode} disabled={busy} onChange={e=>setMode(e.target.value as Mode)}>
+    <option value="PERSONAL_FIRST">個人優先，無個人預設時使用裝置</option><option value="DEVICE_FIRST">裝置優先，無可用裝置預設時使用個人</option><option value="FIXED">固定裝置查詢，不允許切換</option>
+   </select></label>
+   <p className="field-hint">僅為預選設定；實際仍須通過 PIN 唯讀核准與帳號權限，不會自動執行查詢。</p>
+   <button type="button" className="primary-button" disabled={busy||(mode==="FIXED"&&!query)} onClick={()=>void save()}>儲存裝置預設</button>
+   <p role="status">{message}</p>
+  </>}
+ </section>;
+}

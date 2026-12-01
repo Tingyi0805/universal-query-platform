@@ -9,6 +9,8 @@ import { QueryHierarchyLauncher } from "../queryHierarchy/QueryHierarchyWorkspac
 type Session = { user: { id: number; username: string; displayName: string } | null; sessionId: string | null; csrfToken: string; idleSeconds: number };
 type Roster={workstation:{code:string;name:string};pinLength:number;users:{username:string;displayName:string}[];page:number;hasNext:boolean};
 type Query = { id: number; code: string; name: string };
+type QueryDefaults={available:boolean;mode:"PERSONAL_FIRST"|"DEVICE_FIRST"|"FIXED";personalQueryId:number|null;defaultQueryId:number|null};
+const noDefaults:QueryDefaults={available:false,mode:"PERSONAL_FIRST",personalQueryId:null,defaultQueryId:null};
 type Parameter = { name: string; label: string; dataType: string; isRequired: boolean; runtimeDefaultValue?: unknown; optionMode: string };
 type Result = { columns: { name: string }[]; rows: Record<string, unknown>[]; truncated: boolean };
 const base = "/workstations/current";
@@ -22,6 +24,7 @@ export function WorkstationPinPage() {
   const rosterFence=useRef(new WorkstationIdentity()),bootEpoch=useRef(0);
   const [queries, setQueries] = useState<Query[]>([]), [queryId, setQueryId] = useState("");
   const [queryReady,setQueryReady]=useState(false);
+  const [defaults,setDefaults]=useState<QueryDefaults>(noDefaults),[savingDefault,setSavingDefault]=useState(false);
   const [parameters, setParameters] = useState<Parameter[]>([]), [values, setValues] = useState<Record<string, string>>({});
   const [result, setResult] = useState<Result | null>(null), [message, setMessage] = useState("正在確認工作站…"), [busy, setBusy] = useState(false);
   const current = useRef<Session | null>(null), fence = useRef(new WorkstationIdentity()), alive = useRef(true), operation = useRef(false);
@@ -33,7 +36,7 @@ export function WorkstationPinPage() {
     window.dispatchEvent(new Event("uqp-hierarchy-close"));
     bootEpoch.current++;rosterFence.current.clear();setRoster(null);setRosterSearch("");
     fence.current.clear(); queryFence.current.clear(); selection.current++; updateSession(null); setUsername(""); setPin(""); setCredential("");
-    setQueries([]); setQueryId(""); setQueryReady(false); setParameters([]); setValues({}); setResult(null); setMessage("");
+    setQueries([]); setDefaults(noDefaults);setSavingDefault(false);setQueryId(""); setQueryReady(false); setParameters([]); setValues({}); setResult(null); setMessage("");
   }
   const call = <T,>(path: string, method = "GET", body?: unknown, csrf = current.current?.csrfToken, keepalive = false) =>
     apiRequest<T>(base + path, { method, credentials: "same-origin", cache: "no-store", keepalive,
@@ -65,8 +68,23 @@ export function WorkstationPinPage() {
     }catch(error){if(seq===bootEpoch.current&&!(error instanceof Error&&error.message==="WORKSTATION_IDENTITY_CHANGED"))setMessage("無法讀取工作站授權名單，請重新確認工作站。");throw error;}
   }
   async function loadQueries() {
-    const data = await fence.current.run(signal => apiRequest<{ queries: Query[] }>(base + "/queries", { signal, credentials: "same-origin" }, null, () => false));
+    const state=current.current;
+    const data = await fence.current.run(signal => apiRequest<{ queries: Query[];defaults?:QueryDefaults }>(base + "/queries", { signal, credentials: "same-origin" }, null, () => false));
+    if(!state?.user||current.current?.sessionId!==state.sessionId)return;
     setQueries(data.queries);
+    const pref=data.defaults??noDefaults;setDefaults(pref);
+    if(pref.defaultQueryId!==null&&data.queries.some(q=>q.id===pref.defaultQueryId))await selectQuery(String(pref.defaultQueryId));
+    else if(pref.mode==="FIXED")setMessage("裝置固定查詢目前不可使用，請聯繫管理者確認查詢授權。");
+  }
+  async function savePersonalDefault(id:number|null){
+    if(!current.current?.user||!defaults.available||defaults.mode==="FIXED"||savingDefault)return;
+    const sessionId=current.current.sessionId;
+    setSavingDefault(true);
+    try{
+      const data=await fence.current.run(signal=>apiRequest<{personalQueryId:number|null}>(base+"/queries/default",{method:"PUT",signal,credentials:"same-origin",headers:{"x-workstation-csrf":current.current!.csrfToken},body:JSON.stringify({queryId:id})},null,()=>false));
+      if(current.current?.sessionId===sessionId){setDefaults(old=>({...old,personalQueryId:data.personalQueryId}));setMessage(id===null?"已取消個人預設查詢。":"已儲存個人預設查詢，下次登入時套用。");}
+    }catch{if(current.current?.sessionId===sessionId)setMessage("無法儲存個人預設，請確認目前查詢授權。");}
+    finally{if(current.current?.sessionId===sessionId)setSavingDefault(false);}
   }
   async function recoverLocked(notice?:string, explicit=false, forceLock=false) {
     if(!alive.current||document.hidden||pendingLock.current||recovering.current||(!explicit&&operation.current))return;
@@ -188,7 +206,14 @@ export function WorkstationPinPage() {
     {session?.user ? <>
       <header><strong>目前使用者：{session.user.displayName}</strong><button type="button" onClick={() => { void lock(); }}>鎖定／切換使用者</button></header>
       <p>只提供已授權的非敏感唯讀查詢；閒置後自動鎖定。</p>
-      <label htmlFor="workstation-query">查詢</label><select id="workstation-query" value={queryId} disabled={busy} onChange={event => { void selectQuery(event.target.value); }}><option value="">請選擇</option>{queries.map(q => <option key={q.id} value={q.id}>{q.name}</option>)}</select>
+      <label htmlFor="workstation-query">查詢</label><select id="workstation-query" value={queryId} disabled={busy||defaults.mode==="FIXED"} onChange={event => { void selectQuery(event.target.value); }}><option value="">請選擇</option>{queries.map(q => <option key={q.id} value={q.id}>{q.name}</option>)}</select>
+      {defaults.available&&<div className="touch-actions">
+        {defaults.mode==="FIXED"?<p>此工作站由管理者固定預設查詢。</p>:<>
+          <button type="button" className="secondary-button" disabled={busy||savingDefault||!queryId||Number(queryId)===defaults.personalQueryId} onClick={()=>void savePersonalDefault(Number(queryId))}>{Number(queryId)===defaults.personalQueryId?"已設為個人預設":"設為個人預設"}</button>
+          <button type="button" className="secondary-button" disabled={busy||savingDefault||defaults.personalQueryId===null} onClick={()=>void savePersonalDefault(null)}>取消個人預設</button>
+          <span>個人預設：{queries.find(q=>q.id===defaults.personalQueryId)?.name??"未設定或目前不可使用"}</span>
+        </>}
+      </div>}
       {queryId && <form onSubmit={execute}>{parameters.map(p => <label key={p.name}>{p.label || p.name}<input value={values[p.name] ?? ""} required={p.isRequired} type={p.dataType === "DATE" ? "date" : p.dataType === "NUMBER" ? "number" : "text"} onChange={e => setValues(old => ({ ...old, [p.name]: e.target.value }))} /></label>)}<button disabled={busy||!queryReady} type="submit">{busy ? "查詢中…" : "執行查詢"}</button></form>}
       {queryId && queryReady && session.sessionId && <QueryHierarchyLauncher key={`${session.sessionId}:${queryId}`} queryId={Number(queryId)} values={values} accessToken={null} pinSession={{sessionId:session.sessionId,csrfToken:session.csrfToken}} disabled={busy} onLock={()=>void lock()} onStart={()=>{setResult(null);setMessage("");}}/>}
       {result && <div className="workstation-results"><table><thead><tr>{result.columns.map(c => <th key={c.name}>{c.name}</th>)}</tr></thead><tbody>{result.rows.map((row, i) => <tr key={i}>{result.columns.map(c => <td key={c.name}>{row[c.name] == null ? "" : String(row[c.name])}</td>)}</tr>)}</tbody></table>{result.truncated && <p>結果已截斷，請縮小查詢範圍。</p>}</div>}

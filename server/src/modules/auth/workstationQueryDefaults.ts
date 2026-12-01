@@ -37,7 +37,7 @@ function deviceRow(row:any):DeviceDefault{
 async function readDevice(workstationId:number,tx?:sql.Transaction):Promise<DeviceDefault>{
  if(!await ready(tx))return emptyDevice();
  return deviceRow((await (await request(tx)).input("station",sql.BigInt,workstationId).query(
-  "SELECT QueryDefinitionId,PreferenceMode,Revision FROM uqp.WorkstationPinQueryDefault WHERE WorkstationId=@station")).recordset[0]);
+  "SELECT CASE WHEN q.IsPublished=1 AND q.IsActive=1 AND q.IsArchived=0 AND q.ShowInPortal=1 THEN d.QueryDefinitionId ELSE NULL END AS QueryDefinitionId,d.PreferenceMode,d.Revision FROM uqp.WorkstationPinQueryDefault d LEFT JOIN uqp.QueryDefinition q ON q.Id=d.QueryDefinitionId WHERE d.WorkstationId=@station")).recordset[0]);
 }
 async function read(workstationId:number,userId:number,tx?:sql.Transaction):Promise<QueryDefaults>{
  if(!await ready(tx))return emptyQueryDefaults();
