@@ -26,6 +26,7 @@ export function WorkstationPinPage() {
   const [result, setResult] = useState<Result | null>(null), [message, setMessage] = useState("正在確認工作站…"), [busy, setBusy] = useState(false);
   const current = useRef<Session | null>(null), fence = useRef(new WorkstationIdentity()), alive = useRef(true), operation = useRef(false);
   const queryFence = useRef(new WorkstationIdentity()), selection = useRef(0);
+  const pendingLock=useRef<Promise<void>|null>(null),needsRecovery=useRef(false),recovering=useRef(false);
   const lastActivity = useRef(Date.now()), lastTouch = useRef(0), channel = useRef<BroadcastChannel | null>(null);
   const updateSession = (value: Session | null) => { current.current = value; setSession(value); };
   function clear() {
@@ -38,7 +39,7 @@ export function WorkstationPinPage() {
     apiRequest<T>(base + path, { method, credentials: "same-origin", cache: "no-store", keepalive,
       headers: { ...(csrf ? { "x-workstation-csrf": csrf } : {}), ...(path === "/pair" ? { "x-workstation-pair": "1" } : {}) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }) }, null, () => false);
-  async function bootstrap() {
+  async function bootstrap(lockedOnly=false) {
     const seq=++bootEpoch.current;
     const state = await fence.current.run(signal => apiRequest<Session>(base + "/session", { signal, credentials: "same-origin" }, null, () => false)).catch((error:unknown)=>{
       const code=(error as {code?:string})?.code;
@@ -46,7 +47,9 @@ export function WorkstationPinPage() {
       throw error;
     });
     if(seq!==bootEpoch.current)return;
-    setPairState("PAIRED");updateSession(state); lastActivity.current = Date.now();
+    setPairState("PAIRED");
+    if(lockedOnly&&state.user){setMessage("工作站仍有其他登入狀態，請按重新確認工作站並鎖定後再登入。");return;}
+    updateSession(state); lastActivity.current = Date.now();
     if (state.user) {setMessage("");await loadQueries();}
     else {await loadRoster("",1);if(seq===bootEpoch.current)setMessage("工作站已鎖定，請選擇帳號及輸入 PIN。");}
   }
@@ -65,14 +68,34 @@ export function WorkstationPinPage() {
     const data = await fence.current.run(signal => apiRequest<{ queries: Query[] }>(base + "/queries", { signal, credentials: "same-origin" }, null, () => false));
     setQueries(data.queries);
   }
+  async function recoverLocked(notice?:string, explicit=false, forceLock=false) {
+    if(!alive.current||document.hidden||pendingLock.current||recovering.current||(!explicit&&operation.current))return;
+    recovering.current=true;needsRecovery.current=false;
+    const seq=bootEpoch.current;
+    try{
+      if(forceLock){
+        const live=await fence.current.run(signal=>apiRequest<Session>(base+"/session",{signal,credentials:"same-origin",cache:"no-store"},null,()=>false));
+        if(live.user)await fence.current.run(()=>call("/lock","POST",{},live.csrfToken));
+      }
+      await bootstrap(true);
+      if(notice&&bootEpoch.current===seq+1&&current.current&&!current.current.user)setMessage(notice);
+    }catch{if(alive.current&&bootEpoch.current===seq+1)setMessage("無法確認工作站，請檢查配對與服務設定後重新確認。");}
+    finally{recovering.current=false;}
+  }
   async function lock(silent = false) {
+    if(pendingLock.current)return pendingLock.current;
     const previous = current.current;
-    clear(); channel.current?.postMessage("clear");
-    if (!previous?.csrfToken) return;
-    try {
-      await call("/lock", "POST", {}, previous.csrfToken, silent);
-      if (!silent && alive.current) { await bootstrap(); setMessage("工作站已鎖定。請重新登入或切換帳號。"); }
-    } catch { if (!silent && alive.current) setMessage("已清除畫面；伺服器鎖定結果無法確認，請重新確認工作站。"); }
+    clear();needsRecovery.current=true;
+    if(previous?.user)channel.current?.postMessage("clear");
+    const work=(async()=>{
+      try{if(previous?.csrfToken)await call("/lock","POST",{},previous.csrfToken,silent);}
+      catch{if(alive.current)setMessage("已清除畫面；伺服器鎖定結果無法確認，請重新確認工作站。");}
+    })();
+    pendingLock.current=work;
+    await work;
+    if(pendingLock.current===work)pendingLock.current=null;
+    if(!silent&&alive.current)await recoverLocked("工作站已鎖定。請重新登入或切換帳號。",true);
+    else if(alive.current&&!document.hidden&&needsRecovery.current)void recoverLocked();
   }
   useEffect(() => {
     alive.current = true;
@@ -81,23 +104,26 @@ export function WorkstationPinPage() {
     void bootstrap().catch(() => { if (alive.current) setMessage("工作站尚未配對、服務未啟用或連線失敗。"); });
     if (typeof BroadcastChannel !== "undefined") {
       channel.current = new BroadcastChannel("uqp-workstation-identity");
-      channel.current.onmessage = () => { clear(); setMessage("工作站身分已變更，請重新確認。"); };
+      channel.current.onmessage = () => { clear();needsRecovery.current=true;setMessage("工作站身分已變更，請重新確認。");void recoverLocked(); };
     }
     const hide = () => { void lock(true); };
-    const visibility = () => { if (document.hidden) hide(); };
+    const visibility = () => { if (document.hidden) hide(); else if(needsRecovery.current)void recoverLocked(); };
+    const resume=()=>{if(needsRecovery.current)void recoverLocked();};
+    window.addEventListener("pageshow",resume);
     window.addEventListener("pagehide", hide); document.addEventListener("visibilitychange", visibility);
     window.addEventListener("uqp-interactive-clear", hide);
     const timer = window.setInterval(() => {
       const state = current.current;
       if (state?.user && Date.now() - lastActivity.current >= state.idleSeconds * 1000) { void lock(); return; }
+      if(!state?.user&&needsRecovery.current&&!document.hidden){void recoverLocked();return;}
       // No activity touch: this poll only detects remote revocation/idle expiry.
       if (state?.user) void fence.current.run(signal => apiRequest<Session>(base + "/session", { signal, credentials: "same-origin" }, null, () => false))
-        .then(live => { if (live.sessionId !== state.sessionId) { clear(); setMessage("登入已失效，請重新登入。"); } })
-        .catch(() => { if (current.current?.sessionId === state.sessionId) { clear(); setMessage("無法確認登入狀態，已清除畫面。"); } });
+        .then(live => { if (live.sessionId !== state.sessionId) { clear();needsRecovery.current=true;void recoverLocked("登入已失效，請重新登入。"); } })
+        .catch(() => { if (current.current?.sessionId === state.sessionId) { clear();needsRecovery.current=true;void recoverLocked("無法確認登入狀態，已清除畫面。"); } });
     }, 5000);
     return () => {
       alive.current = false; window.clearInterval(timer); window.removeEventListener("pagehide", hide); document.removeEventListener("visibilitychange", visibility);
-      window.removeEventListener("uqp-interactive-clear", hide);
+      window.removeEventListener("uqp-interactive-clear", hide);window.removeEventListener("pageshow",resume);
       void lock(true); channel.current?.close(); channel.current = null;
     };
   }, []);
@@ -109,7 +135,7 @@ export function WorkstationPinPage() {
     lastTouch.current = Date.now();
     void fence.current.run(signal => apiRequest(base + "/activity", { method: "POST", signal, credentials: "same-origin",
       headers: { "x-workstation-csrf": state.csrfToken }, body: "{}" }, null, () => false))
-      .catch(() => { if (current.current?.sessionId === state.sessionId) { clear(); setMessage("登入已失效，請重新確認。"); } });
+      .catch(() => { if (current.current?.sessionId === state.sessionId) { clear();needsRecovery.current=true;void recoverLocked("登入已失效，請重新確認。"); } });
   }
   async function submit(event: FormEvent) {
     event.preventDefault(); if (operation.current) return;
@@ -128,8 +154,8 @@ export function WorkstationPinPage() {
         updateSession(state); lastActivity.current = Date.now(); await loadQueries();
       }
     } catch {
-      if (alive.current) { clear(); setMessage("無法登入或配對。請重新確認工作站後再試；不會自動重送。"); }
-    } finally { operation.current = false; if (alive.current) setBusy(false); }
+      if (alive.current) { clear();needsRecovery.current=true;setMessage("無法登入或配對。請重新選擇帳號後再試；不會自動重送。");await recoverLocked("無法登入或配對。請重新選擇帳號後再試；不會自動重送。",true); }
+    } finally { operation.current = false; if (alive.current) {setBusy(false);if(needsRecovery.current)void recoverLocked();} }
   }
   async function selectQuery(id: string) {
     window.dispatchEvent(new Event("uqp-hierarchy-close"));
@@ -172,7 +198,7 @@ export function WorkstationPinPage() {
         <label>PIN<input type="password" inputMode="numeric" pattern="[0-9]{4,12}" minLength={4} maxLength={roster?.pinLength??12} autoComplete="off" value={pin} disabled={busy||!username||!roster} onChange={e => setPin(e.target.value.replace(/\D/g, "").slice(0,roster?.pinLength??12))} /></label>
         <div className="workstation-pin-pad" aria-label="觸控數字鍵盤">{["1","2","3","4","5","6","7","8","9","清除","0","⌫"].map(key=><button className="secondary-button" type="button" key={key} disabled={busy||!session?.csrfToken||!roster||!username} aria-label={key==="⌫"?"刪除一位":key} onClick={()=>setPin(old=>key==="清除"?"":key==="⌫"?old.slice(0,-1):(old+key).slice(0,roster?.pinLength??12))}>{key}</button>)}</div>
         <button className="primary-button" disabled={busy || !session?.csrfToken || !roster || !username || pin.length!==roster.pinLength || !/^\d{4,12}$/.test(pin)} type="submit">{busy ? "處理中…" : "登入"}</button></form>
-      <button type="button" disabled={busy} onClick={() => { clear(); void bootstrap().catch(() => setMessage("無法確認工作站，請檢查配對與服務設定。")); }}>重新確認工作站</button>
+      <button type="button" disabled={busy} onClick={() => { clear();needsRecovery.current=true;void recoverLocked(undefined,true,true); }}>重新確認工作站</button>
       {(pairState==="UNPAIRED"||pairState==="INVALID")&&<details><summary>配對此瀏覽器（管理者設定）</summary><p>使用管理員核發的有效工作站憑證。已配對時不提供更換操作。</p><form onSubmit={submit}><label>工作站憑證<input type="password" autoComplete="off" value={credential} disabled={busy} onChange={e => setCredential(e.target.value)} /></label><button className="primary-button" type="submit" disabled={busy || !credential}>配對</button></form></details>}
     </>}
   </main>;

@@ -148,3 +148,23 @@ test("roster selection clears previous digits and enforces live policy length",a
  await expect(page.getByRole("button",{name:"登入",exact:true})).toBeDisabled();
  await expect(pin).toHaveAttribute("maxlength","6");
 });
+
+test("visibility return after silent lock restores roster without restoring the old user or result",async({page})=>{
+ const state=await setup(page);await login(page);await query(page);
+ await expect(page.getByText("A-ROOM-ONLY")).toBeVisible();
+ await page.evaluate(()=>{Object.defineProperty(document,"hidden",{configurable:true,get:()=>true});document.dispatchEvent(new Event("visibilitychange"));});
+ await expect.poll(()=>state.locks).toBeGreaterThan(0);
+ await page.evaluate(()=>{Object.defineProperty(document,"hidden",{configurable:true,get:()=>false});document.dispatchEvent(new Event("visibilitychange"));});
+ await expect(page.getByRole("button",{name:"員工 B",exact:true})).toBeVisible();
+ await expect(page.getByText("A-ROOM-ONLY")).toHaveCount(0);
+ await expect(page.getByLabel("PIN",{exact:true})).toHaveValue("");
+ await login(page,"B");
+});
+test("remote session expiry restores authorized roster without manual page refresh",async({page})=>{
+ const state=await setup(page);await login(page);await query(page);
+ await expect(page.getByText("A-ROOM-ONLY")).toBeVisible();
+ state.user=null;state.sessionId=null;
+ await expect(page.getByRole("button",{name:"員工 B",exact:true})).toBeVisible({timeout:10000});
+ await expect(page.getByText("A-ROOM-ONLY")).toHaveCount(0);
+ await login(page,"B");
+});
