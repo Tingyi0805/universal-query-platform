@@ -299,7 +299,7 @@ export function SharedWorkstationsPage() {
       !grantReady ||
       grantLoading ||
       !window.confirm(
-        "儲存將撤銷此工作站的憑證與 Session，PIN 登入仍保持停用。確定繼續？",
+        item.pinLoginEnabled&&item.purposeCode==="SHARED_QUERY"?"儲存將更新員工名單並鎖定目前 Session，保留已配對裝置；使用者需重新輸入 PIN。確定繼續？":"儲存將撤銷此工作站的憑證與 Session。確定繼續？",
       )
     )
       return;
@@ -601,7 +601,7 @@ export function SharedWorkstationsPage() {
             <h3>共用工作站 PIN 登入</h3>
             <p className="field-hint">工作站登入入口：<code>{window.location.origin}/workstation</code>。請使用另一個瀏覽器或專用設定檔，以免管理者登入被清除。</p>
             <div className="touch-actions"><a className="secondary-button link-button" href="/workstation" target="_blank" rel="noopener noreferrer">開啟 PIN 登入入口</a><button className="secondary-button" type="button" onClick={()=>{void navigator.clipboard.writeText(window.location.origin+"/workstation").then(()=>setNotice("已複製工作站登入網址。")).catch(()=>setError("無法複製，請手動選取上方網址。"));}}>複製登入網址</button></div>
-            <p>狀態：{item.pinLoginEnabled?"已啟用":"停用"}。請先儲存員工授權，再核准 PIN 登入；修改授權會撤銷舊憑證及 Session。</p>
+            <p>狀態：{item.pinLoginEnabled?"已啟用":"停用"}。請先儲存員工授權，再核准 PIN 登入。已啟用的共用查詢工作站修改授權時保留配對，鎖定舊 Session。</p>
             <div className="touch-actions">
               <button type="button" disabled={!grantReady||busy||(!item.isActive&&!item.pinLoginEnabled)} onClick={()=>{
                 if(window.confirm("變更 PIN 登入狀態會撤銷舊配對憑證與 Session，確定繼續？"))void action(`/admin/shared-workstations/${item.id}/pin-access`,"PUT",{enabled:!item.pinLoginEnabled,expectedVersion:grants.expectedVersion},"工作站 PIN 登入設定已更新。");
@@ -768,7 +768,7 @@ export function SharedWorkstationsPage() {
                     onClick={() => {
                       if (
                         window.confirm(
-                          "複製會取代此工作站授權並撤銷現有憑證與 Session。確定繼續？",
+                          item.pinLoginEnabled&&item.purposeCode==="SHARED_QUERY"?"複製會取代員工授權並鎖定 Session，保留已配對裝置。確定繼續？":"複製會取代此工作站授權並撤銷現有憑證與 Session。確定繼續？",
                         )
                       )
                         void action(

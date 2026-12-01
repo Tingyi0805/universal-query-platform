@@ -85,8 +85,8 @@ function fixture() {
           };
         if (text.includes("SELECT Kind,Revision"))
           return { recordset: [{ Kind: "DEPARTMENT", Revision: 1 }] };
-        if (text.includes("SELECT WorkstationId FROM"))
-          return { recordset: [{ WorkstationId: 1 }] };
+        if (text.includes("SELECT wa.WorkstationId,"))
+          return { recordset: [{ ...db.station, WorkstationId: 1 }] };
         if (text.startsWith("SELECT SharedWorkstationId"))
           return { recordset: [{ SharedWorkstationId: null }] };
         if (text.startsWith("SELECT Id FROM uqp.DashboardDisplayDevice"))
@@ -108,6 +108,7 @@ function fixture() {
           db.credentials = true;
           db.sessions = true;
         }
+        if(text.includes("CredentialVersion=@nextVersion")){db.station.CredentialVersion=Number(values.nextVersion);db.sessions=true;}
         if(text.includes("SET CredentialVersion=@version")){db.station.CredentialVersion=Number(values.version);db.credentials=true;db.sessions=true;}
         if(text.includes("SET PinLoginEnabled=1"))db.station.PinLoginEnabled=true;
         if (text.includes("TokenHash=")) db.deviceRevoked = true;
@@ -345,4 +346,22 @@ test("PIN pairing replacement is administrator-only, version-checked and audit-a
  assert.equal(f.state.database.credentials,true);assert.equal(f.state.database.sessions,true);
  assert.equal(f.state.database.audits.at(-1),"WORKSTATION_PIN_PAIRING_ISSUED");
  assert.equal(f.state.queries.some(q=>JSON.stringify(q.values).includes(issued.secret)),false);
+});
+
+test("enabled PIN station grant changes keep device binding but revoke sessions and require administrator",async()=>{
+ const f=fixture();f.state.database.station.PinLoginEnabled=true;
+ const change={userIds:[1],departmentIds:[],groupIds:[],expectedVersion:4};
+ f.state.pinAdmin=false;await assert.rejects(f.repo.saveGrants(1,change,5),/WORKSTATION_PIN_ADMIN_REQUIRED/);
+ assert.equal(f.state.database.station.CredentialVersion,4);
+ f.state.pinAdmin=true;await f.repo.saveGrants(1,change,5);
+ assert.equal(f.state.database.station.PinLoginEnabled,true);assert.equal(f.state.database.station.CredentialVersion,5);
+ assert.equal(f.state.database.credentials,false);assert.equal(f.state.database.sessions,true);
+ assert.ok(f.state.queries.some(q=>q.text.includes("CredentialVersion=@oldVersion")&&q.text.includes("UPDATE uqp.SharedWorkstationCredential SET CredentialVersion=@nextVersion")));
+ await assert.rejects(f.repo.saveGrants(1,change,5),/WORKSTATION_VERSION_STALE/);
+});
+test("enabled PIN station audience change preserves pairing without retaining old sessions",async()=>{
+ const f=fixture();f.state.database.station.PinLoginEnabled=true;
+ await f.repo.saveAudience({kind:"DEPARTMENT",code:"TEST",displayName:"synthetic",isActive:true,userIds:[1],expectedRevision:1},5,10);
+ assert.equal(f.state.database.station.PinLoginEnabled,true);assert.equal(f.state.database.station.CredentialVersion,5);
+ assert.equal(f.state.database.credentials,false);assert.equal(f.state.database.sessions,true);
 });

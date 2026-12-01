@@ -107,6 +107,29 @@ export function createWorkstationManagementRepository(deps: ManagementDeps) {
           : ""
       }`);
   }
+  function keepsPinPairing(w:any):boolean {
+    return Boolean(w.IsActive)&&Boolean(w.PinLoginEnabled)&&w.PurposeCode==="SHARED_QUERY"&&!w.RetiredAtUtc;
+  }
+  /** Preserve only currently valid device/pairing hashes, while moving their
+   * version forward so stale admin forms and existing PIN sessions fail closed.
+   * Grant expansion on an enabled PIN station requires a live SYSTEM_ADMIN. */
+  async function refreshPinGrants(tx:sql.Transaction,id:number,oldVersion:number,actor:number){
+    const admin=await deps.request(tx).input("actor",sql.BigInt,actor).query(`
+      SELECT u.Id FROM uqp.AppUser u WITH(HOLDLOCK)
+      WHERE u.Id=@actor AND u.IsActive=1 AND EXISTS(SELECT 1 FROM uqp.UserRole ur WITH(HOLDLOCK)
+        JOIN uqp.Role r WITH(HOLDLOCK) ON r.Id=ur.RoleId
+        WHERE ur.UserId=u.Id AND r.Code=N'SYSTEM_ADMIN' AND r.IsActive=1)`);
+    if(admin.recordset.length!==1)throw Error("WORKSTATION_PIN_ADMIN_REQUIRED");
+    const nextVersion=oldVersion+1;
+    if(!Number.isSafeInteger(nextVersion)||nextVersion>2147483647)throw Error("WORKSTATION_VERSION_STALE");
+    await deps.request(tx).input("id",sql.BigInt,id).input("oldVersion",sql.Int,oldVersion).input("nextVersion",sql.Int,nextVersion).query(`
+      UPDATE uqp.SharedWorkstation SET UpdatedAtUtc=SYSUTCDATETIME(),CredentialVersion=@nextVersion WHERE Id=@id AND CredentialVersion=@oldVersion;
+      IF @@ROWCOUNT<>1 THROW 51927,'WORKSTATION_VERSION_STALE',1;
+      UPDATE uqp.SharedWorkstationCredential SET CredentialVersion=@nextVersion
+        WHERE WorkstationId=@id AND IsRevoked=0 AND CredentialVersion=@oldVersion;
+      UPDATE uqp.SharedWorkstationSession SET RevokedAtUtc=SYSUTCDATETIME()
+        WHERE WorkstationId=@id AND RevokedAtUtc IS NULL;`);
+  }
   async function list() {
     const p = await pool();
     const ready =
@@ -353,7 +376,7 @@ export function createWorkstationManagementRepository(deps: ManagementDeps) {
     sourceId?: number,
   ) {
     return transaction(async (tx) => {
-      await workstation(tx, id, input.expectedVersion);
+      const old=await workstation(tx, id, input.expectedVersion);
       let selected: Grants = input;
       if (sourceId !== undefined) {
         await workstation(tx, sourceId);
@@ -396,10 +419,12 @@ export function createWorkstationManagementRepository(deps: ManagementDeps) {
         INSERT INTO uqp.SharedWorkstationUser (WorkstationId,UserId,IsAllowed) SELECT @id,CONVERT(BIGINT,value),1 FROM OPENJSON(@users);
         DELETE FROM uqp.SharedWorkstationAudience WHERE WorkstationId=@id;
         INSERT INTO uqp.SharedWorkstationAudience (WorkstationId,AudienceId) SELECT @id,CONVERT(BIGINT,value) FROM OPENJSON(@audiences);`);
-      await invalidate(tx, id);
+      if(keepsPinPairing(old))await refreshPinGrants(tx,id,Number(old.CredentialVersion),actor);
+      else await invalidate(tx, id);
       await audit(tx, actor, "SHARED_WORKSTATION_GRANTS_UPDATED", {
         workstationId: id,
         sourceId: sourceId ?? null,
+        pairingPreserved:keepsPinPairing(old),
         ...selected,
       });
     });
@@ -423,7 +448,7 @@ export function createWorkstationManagementRepository(deps: ManagementDeps) {
         .request()
         .input("id", sql.BigInt, id)
         .query(
-          "SELECT IsActive,RetiredAtUtc,PurposeCode FROM uqp.SharedWorkstation WHERE Id=@id",
+          "SELECT IsActive,RetiredAtUtc,PurposeCode,PinLoginEnabled FROM uqp.SharedWorkstation WHERE Id=@id",
         )
     ).recordset[0];
     if (!w) throw new Error("WORKSTATION_NOT_FOUND");
@@ -456,7 +481,7 @@ export function createWorkstationManagementRepository(deps: ManagementDeps) {
         workstationEnabled: enabled,
       })),
       total: Number(sets[0]![0]?.total ?? 0),
-      pinLoginEnabled: false,
+      pinLoginEnabled: enabled&&Boolean(w.PinLoginEnabled),
     };
   }
   async function audiences(search: string, page: number, pageSize: number) {
@@ -575,10 +600,13 @@ export function createWorkstationManagementRepository(deps: ManagementDeps) {
           .request(tx)
           .input("id", sql.BigInt, id)
           .query(
-            "SELECT WorkstationId FROM uqp.SharedWorkstationAudience WHERE AudienceId=@id ORDER BY WorkstationId",
+            "SELECT wa.WorkstationId,w.IsActive,w.PinLoginEnabled,w.PurposeCode,w.RetiredAtUtc,w.CredentialVersion FROM uqp.SharedWorkstationAudience wa JOIN uqp.SharedWorkstation w WITH(UPDLOCK,HOLDLOCK) ON w.Id=wa.WorkstationId WHERE wa.AudienceId=@id ORDER BY wa.WorkstationId",
           )
       ).recordset;
-      for (const w of affected) await invalidate(tx, Number(w.WorkstationId));
+      for (const w of affected) {
+        if(keepsPinPairing(w))await refreshPinGrants(tx,Number(w.WorkstationId),Number(w.CredentialVersion),actor);
+        else await invalidate(tx,Number(w.WorkstationId));
+      }
       await audit(tx, actor, "WORKSTATION_AUDIENCE_UPDATED", {
         audienceId: id,
         kind: input.kind,

@@ -173,7 +173,7 @@ export function createWorkstationManagementRouter(
       grantSchema.parse(req.body),
       req.authUser!.id,
     );
-    res.json({ status: "OK", pinLoginEnabled: false });
+    res.json({ status: "OK" });
   });
   route("post", "/shared-workstations/:id/grants/copy", async (req, res) => {
     const b = z
