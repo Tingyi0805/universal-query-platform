@@ -122,3 +122,17 @@ test("late child response after a PIN lock cannot repopulate the new identity",a
  await expect(page.getByText("A-DETAIL-ONLY",{exact:true})).toHaveCount(0);
  await expect(page.getByText("A-ROOT-ONLY",{exact:true})).toHaveCount(0);
 });
+
+test("paired workstation hides pairing controls and touch keypad edits and clears PIN",async({page})=>{
+ await setup(page);
+ await expect(page.getByText(/裝置已配對/)).toBeVisible();
+ await expect(page.getByText(/配對此瀏覽器/)).toHaveCount(0);
+ const pin=page.getByLabel("PIN",{exact:true});
+ await page.getByRole("button",{name:"8",exact:true}).click();
+ await page.getByRole("button",{name:"3",exact:true}).click();
+ await expect(pin).toHaveValue("83");
+ await page.getByRole("button",{name:"刪除一位",exact:true}).click();
+ await expect(pin).toHaveValue("8");
+ await page.getByRole("button",{name:"清除",exact:true}).click();
+ await expect(pin).toHaveValue("");
+});

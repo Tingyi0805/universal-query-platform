@@ -45,7 +45,7 @@
           <action type="Rewrite" url="http://127.0.0.1:3200/api/{R:1}" appendQueryString="true" />
         </rule>
         <rule name="UQP SPA navigation" stopProcessing="true">
-          <match url="^(?:display|designer|admin|account|dashboards|queries|login|setup)(?:/.*)?$" />
+          <match url="^(?:display|designer|admin|account|dashboards|queries|login|setup|workstation)(?:/.*)?$" />
           <conditions logicalGrouping="MatchAll">
             <add input="{REQUEST_FILENAME}" matchType="IsFile" negate="true" />
             <add input="{REQUEST_FILENAME}" matchType="IsDirectory" negate="true" />

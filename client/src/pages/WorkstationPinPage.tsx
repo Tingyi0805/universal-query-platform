@@ -15,6 +15,7 @@ export function WorkstationPinPage() {
   const logout = useRef(useAuth().logout);
   const [session, setSession] = useState<Session | null>(null);
   const [username, setUsername] = useState(""), [pin, setPin] = useState(""), [credential, setCredential] = useState("");
+  const [pairState,setPairState]=useState<"UNKNOWN"|"UNPAIRED"|"INVALID"|"PAIRED">("UNKNOWN");
   const [queries, setQueries] = useState<Query[]>([]), [queryId, setQueryId] = useState("");
   const [queryReady,setQueryReady]=useState(false);
   const [parameters, setParameters] = useState<Parameter[]>([]), [values, setValues] = useState<Record<string, string>>({});
@@ -33,8 +34,12 @@ export function WorkstationPinPage() {
       headers: { ...(csrf ? { "x-workstation-csrf": csrf } : {}), ...(path === "/pair" ? { "x-workstation-pair": "1" } : {}) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }) }, null, () => false);
   async function bootstrap() {
-    const state = await fence.current.run(signal => apiRequest<Session>(base + "/session", { signal, credentials: "same-origin" }, null, () => false));
-    updateSession(state); lastActivity.current = Date.now();
+    const state = await fence.current.run(signal => apiRequest<Session>(base + "/session", { signal, credentials: "same-origin" }, null, () => false)).catch((error:unknown)=>{
+      const code=(error as {code?:string})?.code;
+      if(alive.current)setPairState(code==="PIN_CREDENTIAL_REQUIRED"?"UNPAIRED":code==="PIN_CREDENTIAL_INVALID"?"INVALID":"UNKNOWN");
+      throw error;
+    });
+    setPairState("PAIRED");updateSession(state); lastActivity.current = Date.now();
     setMessage(state.user ? "" : "工作站已鎖定，請輸入帳號及 PIN。");
     if (state.user) await loadQueries();
   }
@@ -90,6 +95,8 @@ export function WorkstationPinPage() {
   }
   async function submit(event: FormEvent) {
     event.preventDefault(); if (operation.current) return;
+    if(credential && (pairState!=="UNPAIRED"&&pairState!=="INVALID"))return;
+    if(credential&&!window.confirm("確認在此核准裝置進行工作站配對？配對後一般使用者不能自行更換工作站。"))return;
     operation.current = true; setBusy(true); setMessage("");
     const submittedPin = pin, submittedUser = username, submittedCredential = credential, csrf = current.current?.csrfToken;
     clear(); channel.current?.postMessage("clear");
@@ -130,6 +137,7 @@ export function WorkstationPinPage() {
   }
   return <main className="page-shell workstation-pin" onPointerDown={activity} onKeyDown={activity}>
     <h1>PIN 共用工作站</h1>
+    <p className="workstation-pair-state">{pairState==="PAIRED"?"裝置已配對 · 配對設定已鎖定":pairState==="INVALID"?"原配對已失效，請聯繫管理者取得新憑證。":pairState==="UNPAIRED"?"此瀏覽器尚未配對":"尚未確認配對狀態"}</p>
     <p role="status">{message}</p>
     {session?.user ? <>
       <header><strong>目前使用者：{session.user.displayName}</strong><button type="button" onClick={() => { void lock(); }}>鎖定／切換使用者</button></header>
@@ -141,9 +149,10 @@ export function WorkstationPinPage() {
     </> : <>
       <form onSubmit={submit} autoComplete="off"><label>帳號<input autoComplete="off" value={username} maxLength={100} disabled={busy} onChange={e => setUsername(e.target.value)} /></label>
         <label>PIN<input type="password" inputMode="numeric" pattern="[0-9]{4,12}" minLength={4} maxLength={12} autoComplete="off" value={pin} disabled={busy} onChange={e => setPin(e.target.value.replace(/\D/g, ""))} /></label>
-        <button disabled={busy || !session?.csrfToken || !username.trim() || !/^\d{4,12}$/.test(pin)} type="submit">{busy ? "處理中…" : "登入"}</button></form>
+        <div className="workstation-pin-pad" aria-label="觸控數字鍵盤">{["1","2","3","4","5","6","7","8","9","清除","0","⌫"].map(key=><button className="secondary-button" type="button" key={key} disabled={busy||!session?.csrfToken} aria-label={key==="⌫"?"刪除一位":key} onClick={()=>setPin(old=>key==="清除"?"":key==="⌫"?old.slice(0,-1):(old+key).slice(0,12))}>{key}</button>)}</div>
+        <button className="primary-button" disabled={busy || !session?.csrfToken || !username.trim() || !/^\d{4,12}$/.test(pin)} type="submit">{busy ? "處理中…" : "登入"}</button></form>
       <button type="button" disabled={busy} onClick={() => { clear(); void bootstrap().catch(() => setMessage("無法確認工作站，請檢查配對與服務設定。")); }}>重新確認工作站</button>
-      <details><summary>配對此瀏覽器</summary><p>使用管理員核發的工作站憑證，僅需配對一次。</p><form onSubmit={submit}><label>工作站憑證<input type="password" autoComplete="off" value={credential} disabled={busy} onChange={e => setCredential(e.target.value)} /></label><button type="submit" disabled={busy || !credential}>配對</button></form></details>
+      {(pairState==="UNPAIRED"||pairState==="INVALID")&&<details><summary>配對此瀏覽器（管理者設定）</summary><p>使用管理員核發的有效工作站憑證。已配對時不提供更換操作。</p><form onSubmit={submit}><label>工作站憑證<input type="password" autoComplete="off" value={credential} disabled={busy} onChange={e => setCredential(e.target.value)} /></label><button className="primary-button" type="submit" disabled={busy || !credential}>配對</button></form></details>}
     </>}
   </main>;
 }

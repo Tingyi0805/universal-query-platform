@@ -7,3 +7,9 @@
 .workstation-results { max-width: 100%; overflow-x: auto; margin-top: 24px; }
 .workstation-results th, .workstation-results td { padding: 12px; text-align: left; }
 @media (max-width: 600px) { .workstation-pin { padding: 16px; } .workstation-pin header button { width: 100%; } }
+
+.workstation-pin-pad { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 10px; width: min(100%, 360px); }
+.workstation-pin-pad button { min-height: 58px; font-size: 22px; border: 1px solid #cbd6e5; border-radius: 10px; background: #f8fafc; color: #172033; }
+.workstation-pin-pad button:disabled { opacity: .5; }
+.workstation-pair-state { color: #475569; font-weight: 600; }
+.workstation-pin input, .workstation-pin select { border: 1px solid #cbd6e5; border-radius: 9px; max-width: 100%; }

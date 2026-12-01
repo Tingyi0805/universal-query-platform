@@ -274,7 +274,7 @@ export function SharedWorkstationsPage() {
   async function issuePairing(){
     if(!item||!item.pinLoginEnabled||busy||!grantReady)return;
     const id=item.id,seq=++pairingEpoch.current;
-    if(!window.confirm("核發一次性顯示的工作站配對憑證？請僅於授權裝置上輸入，勿傳送給其他人。"))return;
+    if(!window.confirm("核發工作站配對憑證？秘密僅顯示一次。再次核發目前不會自動撤銷既有憑證；請勿為已配對裝置重複核發。僅在授權裝置上輸入，勿傳送給其他人。"))return;
     setBusy(true);setPairing(null);setError("");setNotice("");
     try{
       const issued=await apiRequest<{credentialId:string;secret:string}>(`/admin/shared-workstations/${id}/credentials`,{method:"POST"},accessToken,()=>seq===pairingEpoch.current);
@@ -403,7 +403,7 @@ export function SharedWorkstationsPage() {
               onChange={(e) => setPlatform(e.target.value)}
             >
               {["UNKNOWN", "WINDOWS", "ANDROID", "IOS"].map((p) => (
-                <option key={p}>{p}</option>
+                <option key={p} value={p}>{p==="UNKNOWN"?"未指定":p==="WINDOWS"?"Windows":p==="ANDROID"?"Android":"iOS"}</option>
               ))}
             </select>
           </label>
@@ -469,7 +469,7 @@ export function SharedWorkstationsPage() {
                   <span className="workstation-item-meta">
                     <span>{w.workstationCode}</span>
                     <span>{w.purposeCode === "DASHBOARD" ? "Dashboard 播放裝置" : "共用查詢工作站"}</span>
-                    <span>{w.platformCode}</span>
+                    <span>{w.platformCode==="UNKNOWN"?"未指定":w.platformCode}</span>
                   </span>
                 </button>
               );
@@ -597,8 +597,10 @@ export function SharedWorkstationsPage() {
               刪除未使用工作站
             </button>
           </div>
-          {ready&&item.purposeCode==="SHARED_QUERY"&&!item.retiredAtUtc&&<section aria-label="共用工作站 PIN 登入">
+          {ready&&item.purposeCode==="SHARED_QUERY"&&!item.retiredAtUtc&&<section className="workstation-pin-admin" aria-label="共用工作站 PIN 登入">
             <h3>共用工作站 PIN 登入</h3>
+            <p className="field-hint">工作站登入入口：<code>{window.location.origin}/workstation</code>。請使用另一個瀏覽器或專用設定檔，以免管理者登入被清除。</p>
+            <div className="touch-actions"><a className="secondary-button link-button" href="/workstation" target="_blank" rel="noopener noreferrer">開啟 PIN 登入入口</a><button className="secondary-button" type="button" onClick={()=>{void navigator.clipboard.writeText(window.location.origin+"/workstation").then(()=>setNotice("已複製工作站登入網址。")).catch(()=>setError("無法複製，請手動選取上方網址。"));}}>複製登入網址</button></div>
             <p>狀態：{item.pinLoginEnabled?"已啟用":"停用"}。請先儲存員工授權，再核准 PIN 登入；修改授權會撤銷舊憑證及 Session。</p>
             <div className="touch-actions">
               <button type="button" disabled={!grantReady||busy||(!item.isActive&&!item.pinLoginEnabled)} onClick={()=>{
@@ -798,7 +800,7 @@ export function SharedWorkstationsPage() {
               <h3>有效權限預覽（已儲存設定）</h3>
               <p>
                 部門、群組與個人授權取聯集，只包含啟用員工；實際 API 仍檢查既有
-                RBAC。PIN 登入未啟用。
+                RBAC。PIN 登入{item.pinLoginEnabled?"已啟用":"未啟用"}。
               </p>
               <label>
                 搜尋有效授權
