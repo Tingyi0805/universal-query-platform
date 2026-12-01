@@ -1,5 +1,7 @@
 import { devicePendingInvalidationClause } from "../dashboard/dashboardDeviceCredentialWriters.js";
 import sql from "mssql";
+import {randomUUID} from "node:crypto";
+import {createDeviceSecret,hashPairingSecret} from "../auth/workstationCredential.service.js";
 import { getPlatformDbPool } from "../../config/database.js";
 import { env } from "../../config/env.js";
 import { parsePinPepper } from "../auth/pinVerifier.js";
@@ -235,6 +237,32 @@ export function createWorkstationManagementRepository(deps: ManagementDeps) {
       if(input.enabled)await deps.request(tx).input("id",sql.BigInt,id)
         .query("UPDATE uqp.SharedWorkstation SET PinLoginEnabled=1,UpdatedAtUtc=SYSUTCDATETIME() WHERE Id=@id");
       await audit(tx,actor,"WORKSTATION_PIN_ACCESS_CHANGED",{workstationId:id,enabled:input.enabled});
+    });
+  }
+  /** Replace any previous pairing/credential atomically; never return a device cookie secret. */
+  async function issuePinPairing(id:number,expectedVersion:number,actor:number){
+    return transaction(async tx=>{
+      const old=await workstation(tx,id,expectedVersion);
+      const admin=await deps.request(tx).input("actor",sql.BigInt,actor).query(`
+        SELECT u.Id FROM uqp.AppUser u WITH(HOLDLOCK)
+        WHERE u.Id=@actor AND u.IsActive=1 AND EXISTS(SELECT 1 FROM uqp.UserRole ur WITH(HOLDLOCK)
+          JOIN uqp.Role r WITH(HOLDLOCK) ON r.Id=ur.RoleId
+          WHERE ur.UserId=u.Id AND r.Code=N'SYSTEM_ADMIN' AND r.IsActive=1)`);
+      if(admin.recordset.length!==1)throw Error("WORKSTATION_PIN_ADMIN_REQUIRED");
+      if(!old.IsActive||!old.PinLoginEnabled||old.PurposeCode!=="SHARED_QUERY")throw Error("WORKSTATION_PURPOSE_INVALID");
+      if(!deps.pinRuntimeReady?.())throw Error("WORKSTATION_PIN_RUNTIME_REQUIRED");
+      try{await deps.request(tx).query(workstationPinSchemaSql);}catch{throw Error("WORKSTATION_PIN_SCHEMA_REQUIRED");}
+      const version=Number(old.CredentialVersion)+1;
+      if(!Number.isSafeInteger(version)||version>2147483647)throw Error("WORKSTATION_VERSION_STALE");
+      const credentialId=randomUUID(),secret=createDeviceSecret();
+      await deps.request(tx).input("id",sql.BigInt,id).input("version",sql.Int,version)
+        .input("credentialId",sql.UniqueIdentifier,credentialId).input("hash",sql.VarBinary(32),hashPairingSecret(secret)).query(`
+        UPDATE uqp.SharedWorkstation SET CredentialVersion=@version,UpdatedAtUtc=SYSUTCDATETIME() WHERE Id=@id;
+        UPDATE uqp.SharedWorkstationCredential SET IsRevoked=1,RevokedAtUtc=SYSUTCDATETIME() WHERE WorkstationId=@id AND IsRevoked=0;
+        UPDATE uqp.SharedWorkstationSession SET RevokedAtUtc=SYSUTCDATETIME() WHERE WorkstationId=@id AND RevokedAtUtc IS NULL;
+        INSERT INTO uqp.SharedWorkstationCredential(Id,WorkstationId,SecretHash,CredentialVersion) VALUES(@credentialId,@id,@hash,@version);`);
+      await audit(tx,actor,"WORKSTATION_PIN_PAIRING_ISSUED",{workstationId:id,credentialId,expiresInSeconds:600});
+      return {credentialId,secret,expiresInSeconds:600,credentialVersion:version};
     });
   }
   async function retire(id: number, version: number, actor: number) {
@@ -625,6 +653,7 @@ export function createWorkstationManagementRepository(deps: ManagementDeps) {
     create,
     metadata,
     setPinEnabled,
+    issuePinPairing,
     retire,
     removeUnused,
     grants,

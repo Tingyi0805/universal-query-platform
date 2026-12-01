@@ -7,6 +7,7 @@ import { credentialCookie, sessionCookie, workstationCsrf } from "./workstationC
 const credential = `12345678-1234-4234-8234-123456789abc.${Buffer.alloc(32, 7).toString("base64url")}`;
 const token = `12345678-1234-4234-8234-123456789abd.${Buffer.alloc(32, 8).toString("base64url")}`;
 const key = Buffer.alloc(32, 9);
+const pairToken=`12345678-1234-4234-8234-123456789abe.${Buffer.alloc(32,10).toString("base64url")}`;
 async function fixture(run: (f: { state: { enabled: boolean; valid: boolean; fail: boolean; calls: number }; request: (path: string, method?: string, body?: unknown, headers?: Record<string, string>) => Promise<Response> }) => Promise<void>) {
   const state = { enabled: true, valid: true, fail: false, calls: 0 };
   const app = express(); app.use(express.json());
@@ -15,6 +16,7 @@ async function fixture(run: (f: { state: { enabled: boolean; valid: boolean; fai
     sessions: { credential: async () => state.valid ? { workstationId: 7, credentialVersion: 1, generation: "2" } : null,
       read: async () => state.valid ? { userId: 8, username: "synthetic", displayName: "Synthetic", sessionId: "session-B" } as never : null,
       candidate: async () => null, accountBucketIdentity: async () => "user:8", expire: async () => [], insert: async () => {}, touch: async () => null },
+    redeemPairing:async value=>{if(!state.valid||value!==pairToken||state.calls!==0)return null;state.calls++;return credential;},
     roster:async()=>({workstation:{code:"SYNTHETIC",name:"Synthetic station"},pinLength:6,users:[{username:"synthetic",displayName:"Synthetic"}],page:1,hasNext:false}),
     service: { login: async () => { state.calls++; if (state.fail) throw new Error("password=synthetic;SELECT private"); return { status: "OK", token }; },
       lock: async () => { state.calls++; }, activity: async () => null, current: async () => null },
@@ -66,4 +68,13 @@ test("roster requires current paired credential and same-origin boundary, return
  f.state.valid=true;assert.equal((await f.request("/roster?page=0")).status,400);
  const res=await f.request("/roster");assert.equal(res.status,200);assert.equal(res.headers.get("cache-control"),"no-store");
  assert.deepEqual(await res.json(),{workstation:{code:"SYNTHETIC",name:"Synthetic station"},pinLength:6,users:[{username:"synthetic",displayName:"Synthetic"}],page:1,hasNext:false});
+}));
+
+test("one-time pairing exchanges a distinct secret, blocks re-pairing and replay",()=>fixture(async f=>{
+ const headers={"x-workstation-pair":"1",cookie:""};
+ const first=await f.request("/pair","POST",{credential:pairToken},headers);assert.equal(first.status,200);
+ assert.match(first.headers.get("set-cookie")!,/__Host-uqp-workstation=.*HttpOnly; Secure; SameSite=Strict/);
+ assert.ok(!first.headers.get("set-cookie")!.includes(pairToken));assert.equal((await first.json()).csrfToken,workstationCsrf(key,credential,null));
+ assert.equal((await f.request("/pair","POST",{credential:pairToken},headers)).status,401);
+ assert.equal((await f.request("/pair","POST",{credential:pairToken},{"x-workstation-pair":"1"})).status,409);
 }));

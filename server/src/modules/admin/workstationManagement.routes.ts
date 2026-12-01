@@ -141,6 +141,11 @@ export function createWorkstationManagementRouter(
     await deps.setPinEnabled(id.parse(req.params.id),input,req.authUser!.id);
     res.json({status:"OK",pinLoginEnabled:input.enabled});
   });
+  route("post","/shared-workstations/:id/pin-pairing",async(req,res)=>{
+    const input=z.object({expectedVersion:positiveId,confirmReplacement:z.literal(true)}).strict().parse(req.body);
+    const issued=await deps.issuePinPairing(id.parse(req.params.id),input.expectedVersion,req.authUser!.id);
+    res.status(201).json(issued);
+  });
   route("post", "/shared-workstations/:id/retire", async (req, res) => {
     await deps.retire(
       id.parse(req.params.id),

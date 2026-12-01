@@ -12,6 +12,11 @@ export function hashDeviceSecret(secret: string): Buffer {
   return createHash("sha256").update(secret, "utf8").digest();
 }
 
+/** Domain-separated pairing hashes never authenticate as device credentials. */
+export function hashPairingSecret(secret:string):Buffer {
+  return createHash("sha256").update("uqp:workstation:pair:v1\0","utf8").update(secret,"utf8").digest();
+}
+
 export function matchesDeviceSecret(candidate: string, storedHash: Buffer): boolean {
   if (!/^[A-Za-z0-9_-]{43}$/.test(candidate) || storedHash.length !== 32) return false;
   const computed = hashDeviceSecret(candidate);

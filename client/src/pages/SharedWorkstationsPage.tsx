@@ -274,11 +274,11 @@ export function SharedWorkstationsPage() {
   async function issuePairing(){
     if(!item||!item.pinLoginEnabled||busy||!grantReady)return;
     const id=item.id,seq=++pairingEpoch.current;
-    if(!window.confirm("核發工作站配對憑證？秘密僅顯示一次。再次核發目前不會自動撤銷既有憑證；請勿為已配對裝置重複核發。僅在授權裝置上輸入，勿傳送給其他人。"))return;
+    if(!window.confirm("確認核發／更換工作站配對憑證？此操作將立即撤銷所有舊憑證與 Session，原裝置須重新配對。新憑證只顯示一次，10 分鐘內限使用一次。"))return;
     setBusy(true);setPairing(null);setError("");setNotice("");
     try{
-      const issued=await apiRequest<{credentialId:string;secret:string}>(`/admin/shared-workstations/${id}/credentials`,{method:"POST"},accessToken,()=>seq===pairingEpoch.current);
-      if(seq===pairingEpoch.current)setPairing({id,token:`${issued.credentialId}.${issued.secret}`});
+      const issued=await apiRequest<{credentialId:string;secret:string;credentialVersion:number}>(`/admin/shared-workstations/${id}/pin-pairing`,{method:"POST",body:JSON.stringify({expectedVersion:grants.expectedVersion,confirmReplacement:true})},accessToken,()=>seq===pairingEpoch.current);
+      if(seq===pairingEpoch.current){setPairing({id,token:`${issued.credentialId}.${issued.secret}`});setGrants(old=>({...old,expectedVersion:issued.credentialVersion}));setItems(old=>old.map(w=>w.id===id?{...w,credentialVersion:issued.credentialVersion}:w));}
     }catch(e){if(seq===pairingEpoch.current)setError(e instanceof Error?e.message:"憑證核發失敗。");}finally{setBusy(false);}
   }
   function toggle(
@@ -606,10 +606,10 @@ export function SharedWorkstationsPage() {
               <button type="button" disabled={!grantReady||busy||(!item.isActive&&!item.pinLoginEnabled)} onClick={()=>{
                 if(window.confirm("變更 PIN 登入狀態會撤銷舊配對憑證與 Session，確定繼續？"))void action(`/admin/shared-workstations/${item.id}/pin-access`,"PUT",{enabled:!item.pinLoginEnabled,expectedVersion:grants.expectedVersion},"工作站 PIN 登入設定已更新。");
               }}>{item.pinLoginEnabled?"停用 PIN 登入":"核准啟用 PIN 登入"}</button>
-              <button type="button" disabled={!grantReady||busy||!item.pinLoginEnabled} onClick={()=>void issuePairing()}>核發工作站配對憑證</button>
+              <button type="button" disabled={!grantReady||busy||!item.pinLoginEnabled} onClick={()=>void issuePairing()}>核發／更換工作站配對憑證</button>
             </div>
             {pairing?.id===item.id&&<div role="status"><label>工作站配對憑證（僅此次顯示）<input readOnly value={pairing.token} autoComplete="off" spellCheck={false}/></label>
-              <p>在核准裝置的 /workstation 入口完成配對，之後清除此畫面。</p><button type="button" onClick={()=>setPairing(null)}>清除配對憑證</button></div>}
+              <p>請在 10 分鐘內於核准裝置完成一次配對，使用後即失效；完成後清除此畫面。</p><button type="button" onClick={()=>setPairing(null)}>清除配對憑證</button></div>}
           </section>}
           {grantLoading ? (
             <p>授權載入中…</p>

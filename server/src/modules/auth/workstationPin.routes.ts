@@ -11,14 +11,15 @@ import { workstationPinService } from "./workstationPin.service.js";
 import { createWorkstationQueryRouter } from "./workstationQuery.routes.js";
 import { QueryDeliveryError } from "../queryDefinition/queryDelivery.js";
 import { readWorkstationRoster } from "./workstationRoster.repository.js";
+import { redeemWorkstationPairing } from "./workstationPairing.repository.js";
 
 export const defaultWorkstationPinRouteDependencies = {
   enabled: () => env.WORKSTATION_PIN_RUNTIME,
   origin: () => env.WORKSTATION_PIN_ORIGIN,
   key: () => parsePinPepper(env.WORKSTATION_PIN_PEPPER_ID, env.WORKSTATION_PIN_PEPPER).key,
-  sessions: workstationSessions, service: workstationPinService, roster:readWorkstationRoster,
+  sessions: workstationSessions, service: workstationPinService, roster:readWorkstationRoster, redeemPairing:redeemWorkstationPairing,
 };
-export function createWorkstationPinRouter(deps:Omit<typeof defaultWorkstationPinRouteDependencies,"roster">&{roster?:typeof readWorkstationRoster} = defaultWorkstationPinRouteDependencies) {
+export function createWorkstationPinRouter(deps:Omit<typeof defaultWorkstationPinRouteDependencies,"roster"|"redeemPairing">&{roster?:typeof readWorkstationRoster;redeemPairing?:typeof redeemWorkstationPairing} = defaultWorkstationPinRouteDependencies) {
   const router = Router();
   router.use((req, res, next) => {
     res.setHeader("Cache-Control", "no-store");
@@ -49,12 +50,12 @@ export function createWorkstationPinRouter(deps:Omit<typeof defaultWorkstationPi
         res.status(400).json({ error: { code: "PIN_PAIR_INVALID" } }); return;
       }
       const old = readOpaqueCookie(req.headers.cookie, credentialCookie);
-      if (old && old !== value && await deps.sessions.credential(old)) { res.status(409).json({ error: { code: "PIN_ALREADY_PAIRED" } }); return; }
-      if (!await deps.sessions.credential(value)) { res.status(401).json({ error: { code: "PIN_CREDENTIAL_INVALID" } }); return; }
-      await deps.service.lock(value, auditRequestContext(req));
-      setOpaqueCookie(res, credentialCookie, value, 30 * 24 * 60 * 60 * 1000);
+      if (old && await deps.sessions.credential(old)) { res.status(409).json({ error: { code: "PIN_ALREADY_PAIRED" } }); return; }
+      const device=await deps.redeemPairing?.(value);
+      if(!device){res.status(401).json({error:{code:"PIN_CREDENTIAL_INVALID"}});return;}
+      setOpaqueCookie(res, credentialCookie, device, 30 * 24 * 60 * 60 * 1000);
       clearPinSession(res);
-      res.json({ status: "OK", csrfToken: workstationCsrf(deps.key(), value, null) });
+      res.json({ status: "OK", csrfToken: workstationCsrf(deps.key(), device, null) });
     } catch (error) { next(error); }
   });
   router.get("/session", async (req, res, next) => {
