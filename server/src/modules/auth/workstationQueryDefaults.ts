@@ -21,7 +21,8 @@ export function resolveQueryDefault(prefs:QueryDefaults,eligibleIds:number[]){
 export function assertFixedQueryDefault(device:DeviceDefault,queryId:number){
  if(device.mode==="FIXED"&&device.queryId!==queryId)throw new QueryDeliveryError("PIN_FIXED_QUERY_REQUIRED",403);
 }
-async function pool(){const p=await getPlatformDbPool();if(!p)throw Error("PLATFORM_DB_NOT_CONFIGURED");return p;}
+export function createWorkstationQueryDefaults(getPool:typeof getPlatformDbPool=getPlatformDbPool){
+async function pool(){const p=await getPool();if(!p)throw Error("PLATFORM_DB_NOT_CONFIGURED");return p;}
 async function request(tx?:sql.Transaction){return tx?new sql.Request(tx):(await pool()).request();}
 async function ready(tx?:sql.Transaction){
  const row=(await (await request(tx)).query("SELECT OBJECT_ID(N'uqp.UserPinQueryDefault',N'U') AS Personal,OBJECT_ID(N'uqp.WorkstationPinQueryDefault',N'U') AS Device")).recordset[0];
@@ -111,4 +112,6 @@ async function adminSave(workstationId:number,actor:number,input:{mode:DefaultMo
   return {mode:input.mode,queryId:input.queryId,revision:next};
  });
 }
-export const workstationQueryDefaults={read,readDevice,savePersonal,adminRead,adminSave};
+return {read,readDevice,savePersonal,adminRead,adminSave};
+}
+export const workstationQueryDefaults=createWorkstationQueryDefaults();

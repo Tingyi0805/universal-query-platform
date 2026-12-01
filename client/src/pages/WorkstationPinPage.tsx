@@ -97,7 +97,7 @@ export function WorkstationPinPage() {
       }
       await bootstrap(true);
       if(notice&&bootEpoch.current===seq+1&&current.current&&!current.current.user)setMessage(notice);
-    }catch{if(alive.current&&bootEpoch.current===seq+1)setMessage("無法確認工作站，請檢查配對與服務設定後重新確認。");}
+    }catch{if(alive.current&&(bootEpoch.current===seq||bootEpoch.current===seq+1))setMessage("無法確認工作站，請檢查配對與服務設定後重新確認。");}
     finally{recovering.current=false;}
   }
   async function lock(silent = false) {

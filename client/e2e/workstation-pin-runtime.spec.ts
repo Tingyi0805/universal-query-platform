@@ -1,7 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
-async function setup(page: Page, hierarchy=false) {
+async function setup(page: Page, hierarchy=false, defaultsEnabled=false) {
   const state = { user: null as { id: number; username: string; displayName: string } | null, sessionId: null as string | null,
-    failLogin: false, locks: 0, logins: 0, pending: null as (() => void) | null, delay: false, hierarchyRequests:[] as {path:string;csrf:string|null;authorization:string|null}[] };
+    failLogin: false, locks: 0, logins: 0, executes:0, mode:"PERSONAL_FIRST" as "PERSONAL_FIRST"|"DEVICE_FIRST"|"FIXED", deviceDefault:4 as number|null, personal:{} as Record<string,number|null>, pending: null as (() => void) | null, delay: false, hierarchyRequests:[] as {path:string;csrf:string|null;authorization:string|null}[] };
   await page.route("**/api/workstations/current/**", async route => {
     const path = new URL(route.request().url()).pathname.split("/current")[1]!;
     let body: unknown = {};
@@ -16,8 +16,16 @@ async function setup(page: Page, hierarchy=false) {
       body = { user: state.user, sessionId: state.sessionId, csrfToken: "synthetic-session-csrf", idleSeconds: 180 };
     } else if (path === "/lock" || path === "/logout") { state.locks++; state.user = null; state.sessionId = null; body = { status: "OK" }; }
     else if (path === "/activity") body = { status: "OK", sessionId: state.sessionId };
-    else if (path === "/queries") body = { queries: [{ id: 4, code: "ROOMS", name: "非敏感房間查詢" }] };
-    else if (path === "/queries/4") body = { parameters: [{ name: "WARD", label: "病區", dataType: "STRING", isRequired: false, optionMode: "NONE" }] };
+    else if(path==="/queries"){
+      const queries=[{id:4,code:"ROOMS",name:"非敏感房間查詢"},...(defaultsEnabled?[{id:5,code:"SECOND",name:"第二查詢"}]:[])];
+      const personalQueryId=state.personal[state.user?.username??""]??null;
+      const available=queries.filter(q=>state.mode!=="FIXED"||q.id===state.deviceDefault);
+      body={queries:available,...(defaultsEnabled?{defaults:{available:true,mode:state.mode,personalQueryId,defaultQueryId:state.mode==="FIXED"?state.deviceDefault:state.mode==="DEVICE_FIRST"?state.deviceDefault??personalQueryId:personalQueryId??state.deviceDefault}}:{})};
+    }
+    else if(path==="/queries/default"){
+      const input=route.request().postDataJSON();state.personal[state.user!.username]=input.queryId;body={status:"OK",personalQueryId:input.queryId};
+    }
+    else if (path === "/queries/4"||path==="/queries/5") body = { parameters: [{ name: "WARD", label: "病區", dataType: "STRING", isRequired: false, optionMode: "NONE" }] };
     else if (hierarchy && path.startsWith("/queries/4/hierarchy/")) {
       const actor=state.user?.username,child=path.endsWith("/navigate");
       state.hierarchyRequests.push({path,csrf:route.request().headers()["x-workstation-csrf"]??null,authorization:route.request().headers().authorization??null});
@@ -29,7 +37,7 @@ async function setup(page: Page, hierarchy=false) {
       }
     }
     else if (path === "/queries/4/execute") {
-      const actor = state.user?.username;
+      state.executes++;const actor = state.user?.username;
       if (state.delay) await new Promise<void>(resolve => { state.pending = resolve; });
       body = { result: { columns: [{ name: "ROOM" }], rows: [{ ROOM: `${actor}-ROOM-ONLY` }], truncated: false } };
     } else { await route.fulfill({ status: 404, json: { error: { code: "NOT_FOUND" } } }); return; }
@@ -167,4 +175,34 @@ test("remote session expiry restores authorized roster without manual page refre
  await expect(page.getByRole("button",{name:"員工 B",exact:true})).toBeVisible({timeout:10000});
  await expect(page.getByText("A-ROOM-ONLY")).toHaveCount(0);
  await login(page,"B");
+});
+
+test("personal defaults follow the current user, do not execute automatically, and may be cleared",async({page})=>{
+ const state=await setup(page,false,true);
+ await login(page);
+ const querySelect=page.getByLabel("查詢",{exact:true});
+ await expect(querySelect).toHaveValue("4");
+ await expect(page.getByLabel("病區")).toBeVisible();
+ expect(state.executes).toBe(0);
+ await querySelect.selectOption("5");
+ await page.getByRole("button",{name:"設為個人預設",exact:true}).click();
+ await expect(page.getByRole("status")).toContainText("已儲存個人預設");
+ expect(state.personal.A).toBe(5);
+ await page.getByRole("button",{name:"鎖定／切換使用者"}).click();
+ await login(page,"B");await expect(querySelect).toHaveValue("4");
+ expect(state.personal.B).toBeUndefined();expect(state.executes).toBe(0);
+ await page.getByRole("button",{name:"鎖定／切換使用者"}).click();
+ await login(page,"A");await expect(querySelect).toHaveValue("5");
+ await page.getByRole("button",{name:"取消個人預設",exact:true}).click();
+ await expect(page.getByRole("status")).toContainText("已取消個人預設");
+ expect(state.personal.A).toBeNull();
+});
+test("device priority and fixed mode apply on next login, without automatic execution",async({page})=>{
+ const state=await setup(page,false,true);state.personal.A=5;state.mode="DEVICE_FIRST";
+ await login(page);const select=page.getByLabel("查詢",{exact:true});await expect(select).toHaveValue("4");
+ await page.getByRole("button",{name:"鎖定／切換使用者"}).click();
+ state.mode="FIXED";await login(page);
+ await expect(select).toHaveValue("4");await expect(select).toBeDisabled();
+ await expect(page.getByRole("button",{name:"設為個人預設",exact:true})).toHaveCount(0);
+ expect(state.executes).toBe(0);
 });

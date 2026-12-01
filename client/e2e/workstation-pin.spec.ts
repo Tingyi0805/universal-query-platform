@@ -23,6 +23,7 @@ async function stations(page: Page, ready = true) {
     writes: [] as { path: string; method: string; body: any }[],
     retired: false,
     failGrants: false,
+    defaultMode:"PERSONAL_FIRST",defaultQuery:null as number|null,defaultRevision:0,
   };
   await auth(page);
   await page.route(
@@ -35,9 +36,11 @@ async function stations(page: Page, ready = true) {
         const body = r.postDataJSON();
         state.writes.push({ path, method: r.method(), body });
         if (path.endsWith("/retire")) state.retired = true;
+        if(path.endsWith("/pin-query-default")){state.defaultMode=body.mode;state.defaultQuery=body.queryId;state.defaultRevision++;await route.fulfill({json:{status:"OK",device:{mode:state.defaultMode,queryId:state.defaultQuery,revision:state.defaultRevision}}});return;}
         await route.fulfill({ json: { status: "OK" } });
         return;
       }
+      if(path.endsWith("/pin-query-default")){await route.fulfill({json:{available:true,device:{mode:state.defaultMode,queryId:state.defaultQuery,revision:state.defaultRevision},queries:[{id:4,code:"ROOMS",name:"測試查詢"}]}});return;}
       if (path === "/api/admin/workstation-management") {
         await route.fulfill({
           json: {
@@ -358,3 +361,13 @@ for (const size of [
     ).toBe(true);
   });
 }
+
+test("administrator saves device default and mode without rotating credential",async({page})=>{
+ const state=await stations(page);page.on("dialog",d=>d.accept());
+ const panel=page.getByRole("region",{name:"裝置預設查詢"});
+ await panel.getByLabel("裝置預設查詢",{exact:true}).selectOption("4");
+ await panel.getByLabel("預設優先順序").selectOption("FIXED");
+ await panel.getByRole("button",{name:"儲存裝置預設"}).click();
+ await expect(panel.getByRole("status")).toContainText("無須重新配對");
+ expect(state.writes).toEqual([{path:"/api/admin/shared-workstations/1/pin-query-default",method:"PUT",body:{mode:"FIXED",queryId:4,expectedRevision:0}}]);
+});

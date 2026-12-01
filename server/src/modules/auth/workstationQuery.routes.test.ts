@@ -4,6 +4,7 @@ import express from "express";
 import { createServer } from "node:http";
 import { createWorkstationQueryRouter } from "./workstationQuery.routes.js";
 import { workstationSessions } from "./workstationSession.repository.js";
+import {workstationQueryDefaults,type QueryDefaults} from "./workstationQueryDefaults.js";
 import { credentialCookie, sessionCookie } from "./workstationCookies.js";
 import { createQueryDelivery, defaultQueryDeliveryDependencies, QueryDeliveryError } from "../queryDefinition/queryDelivery.js";
 import { defaultQueryRuntimeDependencies } from "../queryDefinition/queryRuntime.routes.js";
@@ -11,9 +12,9 @@ import { hierarchyRouteDependencies } from "../queryDefinition/queryHierarchy.ro
 import { hierarchyFixture } from "../queryDefinition/queryHierarchy.testFixture.js";
 const credential = `12345678-1234-4234-8234-123456789abc.${Buffer.alloc(32, 7).toString("base64url")}`;
 const token = `12345678-1234-4234-8234-123456789abd.${Buffer.alloc(32, 8).toString("base64url")}`;
-async function fixture(run: (f: { state: { active: boolean; phase: string; successes: number; failures: number; executes: number; generation:string };
+async function fixture(run: (f: { state: { active: boolean; phase: string; successes: number; failures: number; executes: number; generation:string; prefs:QueryDefaults; writes:number[] };
   request: (path: string, method?: string, cookie?: string, body?:unknown) => Promise<Response> }) => Promise<void>) {
-  const state = { active: true, phase: "", successes: 0, failures: 0, executes: 0,generation:"2" };
+  const state = { active: true, phase: "", successes: 0, failures: 0, executes: 0,generation:"2",prefs:{available:true,device:{mode:"PERSONAL_FIRST",queryId:4,revision:1},personalQueryId:null} as QueryDefaults,writes:[] as number[] };
   const hierarchy=hierarchyFixture();hierarchy.state.managerApproved=true;hierarchy.state.pinApproved=true;
   const sessions = { ...workstationSessions, read: async () => state.active ? {
     workstationId: 7, credentialVersion: 1, generation: state.generation, userId: 8, username: "synthetic", displayName: "Synthetic",
@@ -38,7 +39,10 @@ async function fixture(run: (f: { state: { active: boolean; phase: string; succe
       await validate({} as never); state.successes++;
       if (state.phase === "after-audit") state.active = false;
     }, completeAuditFailure: async () => { state.failures++; },
-  },undefined,{...hierarchyRouteDependencies,store:hierarchy.deps.store,service:hierarchy.pinService}));
+  },undefined,{...hierarchyRouteDependencies,store:hierarchy.deps.store,service:hierarchy.pinService},{...workstationQueryDefaults,
+    read:async()=>structuredClone(state.prefs),readDevice:async()=>structuredClone(state.prefs.device),
+    savePersonal:async(userId,queryId,validate)=>{await validate({} as never);state.prefs.personalQueryId=queryId;state.writes.push(userId);await validate({} as never);}
+  }));
   app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     res.status(error instanceof QueryDeliveryError ? error.status : 503).json({ error: { code: "REFUSED" } });
   });
@@ -78,4 +82,24 @@ test("PIN HTTP exposes hierarchy runtime only, hidden child absent in launcher, 
   f.state.generation="3";
   const old=await f.request(`/1/hierarchy/contexts/${root.contextId}/back`,"POST",undefined,{});
   assert.equal(old.status,404);assert.doesNotMatch(await old.text(),/rowRefs|王○/);
+}));
+
+test("PIN defaults use only verified actor and visible authorized root queries; fixed mode denies direct routes",()=>fixture(async f=>{
+ const first=await f.request("/");assert.equal(first.status,200);
+ assert.equal((await first.json()).defaults.defaultQueryId,4);
+ assert.equal((await f.request("/default","PUT","",{queryId:4})).status,401);
+ assert.equal((await f.request("/default","PUT",undefined,{queryId:4,userId:99})).status,400);
+ assert.equal((await f.request("/default","PUT",undefined,{queryId:2})).status,403);
+ assert.deepEqual(f.state.writes,[]);
+ assert.equal((await f.request("/default","PUT",undefined,{queryId:4})).status,200);
+ assert.deepEqual(f.state.writes,[8]);assert.equal(f.state.prefs.personalQueryId,4);
+ assert.equal((await f.request("/default","PUT",undefined,{queryId:null})).status,200);
+ assert.equal(f.state.prefs.personalQueryId,null);
+ f.state.prefs.device={mode:"FIXED",queryId:4,revision:2};
+ assert.equal((await f.request("/default","PUT",undefined,{queryId:4})).status,403);
+ for(const [path,method] of [["/2","GET"],["/2/execute","POST"],["/1/hierarchy/capabilities","GET"]])assert.equal((await f.request(path!,method)).status,403);
+ assert.equal((await f.request("/4/execute","POST")).status,200);
+ f.state.prefs.device.queryId=null;
+ const noDefault=await f.request("/");assert.equal(noDefault.status,200);assert.deepEqual((await noDefault.json()).queries,[]);
+ assert.equal((await f.request("/4/execute","POST")).status,403);
 }));
