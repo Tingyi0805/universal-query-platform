@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { apiRequest } from "../api/client";
 import { WorkstationIdentity } from "../security/workstationIdentity";
+import { configuredPinLength } from "../security/pinPolicy";
 import "./WorkstationPinPage.css";
 import { useAuth } from "../auth/AuthContext";
 import { QueryHierarchyLauncher } from "../queryHierarchy/QueryHierarchyWorkspace";
 
 type Session = { user: { id: number; username: string; displayName: string } | null; sessionId: string | null; csrfToken: string; idleSeconds: number };
+type Roster={workstation:{code:string;name:string};pinLength:number;users:{username:string;displayName:string}[];page:number;hasNext:boolean};
 type Query = { id: number; code: string; name: string };
 type Parameter = { name: string; label: string; dataType: string; isRequired: boolean; runtimeDefaultValue?: unknown; optionMode: string };
 type Result = { columns: { name: string }[]; rows: Record<string, unknown>[]; truncated: boolean };
@@ -16,6 +18,8 @@ export function WorkstationPinPage() {
   const [session, setSession] = useState<Session | null>(null);
   const [username, setUsername] = useState(""), [pin, setPin] = useState(""), [credential, setCredential] = useState("");
   const [pairState,setPairState]=useState<"UNKNOWN"|"UNPAIRED"|"INVALID"|"PAIRED">("UNKNOWN");
+  const [roster,setRoster]=useState<Roster|null>(null),[rosterSearch,setRosterSearch]=useState(""),[stationLabel,setStationLabel]=useState("");
+  const rosterFence=useRef(new WorkstationIdentity()),bootEpoch=useRef(0);
   const [queries, setQueries] = useState<Query[]>([]), [queryId, setQueryId] = useState("");
   const [queryReady,setQueryReady]=useState(false);
   const [parameters, setParameters] = useState<Parameter[]>([]), [values, setValues] = useState<Record<string, string>>({});
@@ -26,6 +30,7 @@ export function WorkstationPinPage() {
   const updateSession = (value: Session | null) => { current.current = value; setSession(value); };
   function clear() {
     window.dispatchEvent(new Event("uqp-hierarchy-close"));
+    bootEpoch.current++;rosterFence.current.clear();setRoster(null);setRosterSearch("");
     fence.current.clear(); queryFence.current.clear(); selection.current++; updateSession(null); setUsername(""); setPin(""); setCredential("");
     setQueries([]); setQueryId(""); setQueryReady(false); setParameters([]); setValues({}); setResult(null); setMessage("");
   }
@@ -34,14 +39,27 @@ export function WorkstationPinPage() {
       headers: { ...(csrf ? { "x-workstation-csrf": csrf } : {}), ...(path === "/pair" ? { "x-workstation-pair": "1" } : {}) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }) }, null, () => false);
   async function bootstrap() {
+    const seq=++bootEpoch.current;
     const state = await fence.current.run(signal => apiRequest<Session>(base + "/session", { signal, credentials: "same-origin" }, null, () => false)).catch((error:unknown)=>{
       const code=(error as {code?:string})?.code;
-      if(alive.current)setPairState(code==="PIN_CREDENTIAL_REQUIRED"?"UNPAIRED":code==="PIN_CREDENTIAL_INVALID"?"INVALID":"UNKNOWN");
+      if(alive.current&&seq===bootEpoch.current){setPairState(code==="PIN_CREDENTIAL_REQUIRED"?"UNPAIRED":code==="PIN_CREDENTIAL_INVALID"?"INVALID":"UNKNOWN");setStationLabel("");}
       throw error;
     });
+    if(seq!==bootEpoch.current)return;
     setPairState("PAIRED");updateSession(state); lastActivity.current = Date.now();
-    setMessage(state.user ? "" : "工作站已鎖定，請輸入帳號及 PIN。");
-    if (state.user) await loadQueries();
+    if (state.user) {setMessage("");await loadQueries();}
+    else {await loadRoster("",1);if(seq===bootEpoch.current)setMessage("工作站已鎖定，請選擇帳號及輸入 PIN。");}
+  }
+  async function loadRoster(search:string,page:number){
+    rosterFence.current.clear();setRoster(null);setUsername("");setPin("");
+    const seq=bootEpoch.current;
+    try{
+      const data=await fence.current.run(()=>rosterFence.current.run(signal=>apiRequest<Roster>(base+"/roster?"+new URLSearchParams({search,page:String(page)}),{signal,credentials:"same-origin",cache:"no-store"},null,()=>false)));
+      if(seq!==bootEpoch.current||current.current?.user)return;
+      configuredPinLength(data.pinLength);
+      if(!Array.isArray(data.users)||!data.workstation||typeof data.workstation.code!=="string"||typeof data.workstation.name!=="string")throw Error("ROSTER_INVALID");
+      setRoster(data);setStationLabel(data.workstation.name+" · "+data.workstation.code);
+    }catch(error){if(seq===bootEpoch.current&&!(error instanceof Error&&error.message==="WORKSTATION_IDENTITY_CHANGED"))setMessage("無法讀取工作站授權名單，請重新確認工作站。");throw error;}
   }
   async function loadQueries() {
     const data = await fence.current.run(signal => apiRequest<{ queries: Query[] }>(base + "/queries", { signal, credentials: "same-origin" }, null, () => false));
@@ -96,6 +114,7 @@ export function WorkstationPinPage() {
   async function submit(event: FormEvent) {
     event.preventDefault(); if (operation.current) return;
     if(credential && (pairState!=="UNPAIRED"&&pairState!=="INVALID"))return;
+    if(!credential&&(!roster?.users.some(u=>u.username===username)||pin.length!==roster.pinLength||!current.current?.csrfToken))return;
     if(credential&&!window.confirm("確認在此核准裝置進行工作站配對？配對後一般使用者不能自行更換工作站。"))return;
     operation.current = true; setBusy(true); setMessage("");
     const submittedPin = pin, submittedUser = username, submittedCredential = credential, csrf = current.current?.csrfToken;
@@ -137,6 +156,7 @@ export function WorkstationPinPage() {
   }
   return <main className="page-shell workstation-pin" onPointerDown={activity} onKeyDown={activity}>
     <h1>PIN 共用工作站</h1>
+    {stationLabel&&<p className="workstation-label">{stationLabel}</p>}
     <p className="workstation-pair-state">{pairState==="PAIRED"?"裝置已配對 · 配對設定已鎖定":pairState==="INVALID"?"原配對已失效，請聯繫管理者取得新憑證。":pairState==="UNPAIRED"?"此瀏覽器尚未配對":"尚未確認配對狀態"}</p>
     <p role="status">{message}</p>
     {session?.user ? <>
@@ -147,10 +167,11 @@ export function WorkstationPinPage() {
       {queryId && queryReady && session.sessionId && <QueryHierarchyLauncher key={`${session.sessionId}:${queryId}`} queryId={Number(queryId)} values={values} accessToken={null} pinSession={{sessionId:session.sessionId,csrfToken:session.csrfToken}} disabled={busy} onLock={()=>void lock()} onStart={()=>{setResult(null);setMessage("");}}/>}
       {result && <div className="workstation-results"><table><thead><tr>{result.columns.map(c => <th key={c.name}>{c.name}</th>)}</tr></thead><tbody>{result.rows.map((row, i) => <tr key={i}>{result.columns.map(c => <td key={c.name}>{row[c.name] == null ? "" : String(row[c.name])}</td>)}</tr>)}</tbody></table>{result.truncated && <p>結果已截斷，請縮小查詢範圍。</p>}</div>}
     </> : <>
-      <form onSubmit={submit} autoComplete="off"><label>帳號<input autoComplete="off" value={username} maxLength={100} disabled={busy} onChange={e => setUsername(e.target.value)} /></label>
-        <label>PIN<input type="password" inputMode="numeric" pattern="[0-9]{4,12}" minLength={4} maxLength={12} autoComplete="off" value={pin} disabled={busy} onChange={e => setPin(e.target.value.replace(/\D/g, ""))} /></label>
-        <div className="workstation-pin-pad" aria-label="觸控數字鍵盤">{["1","2","3","4","5","6","7","8","9","清除","0","⌫"].map(key=><button className="secondary-button" type="button" key={key} disabled={busy||!session?.csrfToken} aria-label={key==="⌫"?"刪除一位":key} onClick={()=>setPin(old=>key==="清除"?"":key==="⌫"?old.slice(0,-1):(old+key).slice(0,12))}>{key}</button>)}</div>
-        <button className="primary-button" disabled={busy || !session?.csrfToken || !username.trim() || !/^\d{4,12}$/.test(pin)} type="submit">{busy ? "處理中…" : "登入"}</button></form>
+      {session?.csrfToken&&<section className="workstation-roster" aria-label="選擇登入人員"><h2>選擇登入人員</h2><form className="workstation-roster-search" onSubmit={e=>{e.preventDefault();void loadRoster(rosterSearch,1).catch(()=>{});}}><label>搜尋員工<input value={rosterSearch} maxLength={80} onChange={e=>setRosterSearch(e.target.value)}/></label><button className="secondary-button" type="submit" disabled={busy}>搜尋</button></form>{roster&&<><div className="workstation-roster-grid">{roster.users.map(u=><button className="secondary-button" type="button" key={u.username} aria-pressed={username===u.username} disabled={busy} onClick={()=>{setUsername(u.username);setPin("");}}>{u.displayName}</button>)}</div>{!roster.users.length&&<p>沒有可使用 PIN 的授權人員；請確認個人 PIN 及工作站授權。</p>}<nav className="touch-actions" aria-label="員工名單分頁"><button className="secondary-button" disabled={busy||roster.page<=1} onClick={()=>void loadRoster(rosterSearch,roster.page-1).catch(()=>{})}>上一頁</button><span>第 {roster.page} 頁</span><button className="secondary-button" disabled={busy||!roster.hasNext} onClick={()=>void loadRoster(rosterSearch,roster.page+1).catch(()=>{})}>下一頁</button></nav></>}</section>}
+      <form onSubmit={submit} autoComplete="off"><label>已選擇帳號<input aria-label="帳號" autoComplete="off" readOnly value={roster?.users.find(u=>u.username===username)?.displayName??""} /></label>
+        <label>PIN<input type="password" inputMode="numeric" pattern="[0-9]{4,12}" minLength={4} maxLength={roster?.pinLength??12} autoComplete="off" value={pin} disabled={busy||!username||!roster} onChange={e => setPin(e.target.value.replace(/\D/g, "").slice(0,roster?.pinLength??12))} /></label>
+        <div className="workstation-pin-pad" aria-label="觸控數字鍵盤">{["1","2","3","4","5","6","7","8","9","清除","0","⌫"].map(key=><button className="secondary-button" type="button" key={key} disabled={busy||!session?.csrfToken||!roster||!username} aria-label={key==="⌫"?"刪除一位":key} onClick={()=>setPin(old=>key==="清除"?"":key==="⌫"?old.slice(0,-1):(old+key).slice(0,roster?.pinLength??12))}>{key}</button>)}</div>
+        <button className="primary-button" disabled={busy || !session?.csrfToken || !roster || !username || pin.length!==roster.pinLength || !/^\d{4,12}$/.test(pin)} type="submit">{busy ? "處理中…" : "登入"}</button></form>
       <button type="button" disabled={busy} onClick={() => { clear(); void bootstrap().catch(() => setMessage("無法確認工作站，請檢查配對與服務設定。")); }}>重新確認工作站</button>
       {(pairState==="UNPAIRED"||pairState==="INVALID")&&<details><summary>配對此瀏覽器（管理者設定）</summary><p>使用管理員核發的有效工作站憑證。已配對時不提供更換操作。</p><form onSubmit={submit}><label>工作站憑證<input type="password" autoComplete="off" value={credential} disabled={busy} onChange={e => setCredential(e.target.value)} /></label><button className="primary-button" type="submit" disabled={busy || !credential}>配對</button></form></details>}
     </>}

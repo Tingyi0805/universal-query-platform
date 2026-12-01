@@ -6,6 +6,7 @@ async function setup(page: Page, hierarchy=false) {
     const path = new URL(route.request().url()).pathname.split("/current")[1]!;
     let body: unknown = {};
     if (path === "/session") body = { user: state.user, sessionId: state.sessionId, csrfToken: "synthetic-csrf", idleSeconds: 180 };
+    else if(path==="/roster")body={workstation:{code:"TEST01",name:"測試工作站"},pinLength:6,users:[{username:"A",displayName:"員工 A"},{username:"B",displayName:"員工 B"}],page:1,hasNext:false};
     else if (path === "/login") {
       state.logins++;
       if (state.failLogin) { await route.fulfill({ status: 401, json: { error: { code: "PIN_SIGN_IN_FAILED" } } }); return; }
@@ -39,7 +40,7 @@ async function setup(page: Page, hierarchy=false) {
   return state;
 }
 async function login(page: Page, username = "A") {
-  await page.getByLabel("帳號", { exact: true }).fill(username);
+  await page.getByRole("button",{name:`員工 ${username}`,exact:true}).click();
   await page.getByLabel("PIN", { exact: true }).fill("837294");
   await page.getByRole("button", { name: "登入", exact: true }).click();
   await expect(page.getByText(`目前使用者：員工 ${username}`)).toBeVisible();
@@ -62,7 +63,7 @@ test("B verification failure leaves A cleared; no automatic PIN retry", async ({
   const state = await setup(page); await login(page); await query(page); await expect(page.getByText("A-ROOM-ONLY")).toBeVisible();
   await page.getByRole("button", { name: "鎖定／切換使用者" }).click();
   await expect(page.getByLabel("PIN", { exact: true })).toBeVisible(); state.failLogin = true;
-  await page.getByLabel("帳號", { exact: true }).fill("B"); await page.getByLabel("PIN", { exact: true }).fill("837295");
+  await page.getByRole("button",{name:"員工 B",exact:true}).click(); await page.getByLabel("PIN", { exact: true }).fill("837295");
   await page.getByRole("button", { name: "登入", exact: true }).click();
   await expect(page.getByRole("status")).toContainText("無法登入"); expect(state.logins).toBe(2);
   await expect(page.getByText("A-ROOM-ONLY")).toHaveCount(0); await expect(page.getByLabel("PIN", { exact: true })).toHaveValue("");
@@ -127,6 +128,7 @@ test("paired workstation hides pairing controls and touch keypad edits and clear
  await setup(page);
  await expect(page.getByText(/裝置已配對/)).toBeVisible();
  await expect(page.getByText(/配對此瀏覽器/)).toHaveCount(0);
+ await page.getByRole("button",{name:"員工 A",exact:true}).click();
  const pin=page.getByLabel("PIN",{exact:true});
  await page.getByRole("button",{name:"8",exact:true}).click();
  await page.getByRole("button",{name:"3",exact:true}).click();
@@ -135,4 +137,14 @@ test("paired workstation hides pairing controls and touch keypad edits and clear
  await expect(pin).toHaveValue("8");
  await page.getByRole("button",{name:"清除",exact:true}).click();
  await expect(pin).toHaveValue("");
+});
+
+test("roster selection clears previous digits and enforces live policy length",async({page})=>{
+ await setup(page);
+ await expect(page.getByLabel("帳號",{exact:true})).toHaveAttribute("readonly","");
+ await page.getByRole("button",{name:"員工 A",exact:true}).click();
+ const pin=page.getByLabel("PIN",{exact:true});await pin.fill("837294");
+ await page.getByRole("button",{name:"員工 B",exact:true}).click();await expect(pin).toHaveValue("");
+ await expect(page.getByRole("button",{name:"登入",exact:true})).toBeDisabled();
+ await expect(pin).toHaveAttribute("maxlength","6");
 });

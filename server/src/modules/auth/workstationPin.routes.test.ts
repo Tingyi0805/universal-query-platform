@@ -15,6 +15,7 @@ async function fixture(run: (f: { state: { enabled: boolean; valid: boolean; fai
     sessions: { credential: async () => state.valid ? { workstationId: 7, credentialVersion: 1, generation: "2" } : null,
       read: async () => state.valid ? { userId: 8, username: "synthetic", displayName: "Synthetic", sessionId: "session-B" } as never : null,
       candidate: async () => null, accountBucketIdentity: async () => "user:8", expire: async () => [], insert: async () => {}, touch: async () => null },
+    roster:async()=>({workstation:{code:"SYNTHETIC",name:"Synthetic station"},pinLength:6,users:[{username:"synthetic",displayName:"Synthetic"}],page:1,hasNext:false}),
     service: { login: async () => { state.calls++; if (state.fail) throw new Error("password=synthetic;SELECT private"); return { status: "OK", token }; },
       lock: async () => { state.calls++; }, activity: async () => null, current: async () => null },
   }));
@@ -56,4 +57,13 @@ test("pair requires custom header; invalid credentials and driver failures expos
 test("malformed B switch still revokes A before rejecting input", () => fixture(async f => {
   const res = await f.request("/switch", "POST", { username: "B", pin: "bad" });
   assert.equal(res.status, 400); assert.equal(f.state.calls, 1); assert.equal(res.headers.get("set-cookie"), null);
+}));
+
+test("roster requires current paired credential and same-origin boundary, returns minimal staff list",()=>fixture(async f=>{
+ const absent=await f.request("/roster","GET",undefined,{cookie:""});assert.equal(absent.status,401);
+ const foreign=await f.request("/roster","GET",undefined,{origin:"https://evil.example"});assert.equal(foreign.status,403);
+ f.state.valid=false;assert.equal((await f.request("/roster")).status,401);
+ f.state.valid=true;assert.equal((await f.request("/roster?page=0")).status,400);
+ const res=await f.request("/roster");assert.equal(res.status,200);assert.equal(res.headers.get("cache-control"),"no-store");
+ assert.deepEqual(await res.json(),{workstation:{code:"SYNTHETIC",name:"Synthetic station"},pinLength:6,users:[{username:"synthetic",displayName:"Synthetic"}],page:1,hasNext:false});
 }));

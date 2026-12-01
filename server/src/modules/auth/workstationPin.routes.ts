@@ -10,14 +10,15 @@ import { workstationSessions, pinIdleSeconds } from "./workstationSession.reposi
 import { workstationPinService } from "./workstationPin.service.js";
 import { createWorkstationQueryRouter } from "./workstationQuery.routes.js";
 import { QueryDeliveryError } from "../queryDefinition/queryDelivery.js";
+import { readWorkstationRoster } from "./workstationRoster.repository.js";
 
 export const defaultWorkstationPinRouteDependencies = {
   enabled: () => env.WORKSTATION_PIN_RUNTIME,
   origin: () => env.WORKSTATION_PIN_ORIGIN,
   key: () => parsePinPepper(env.WORKSTATION_PIN_PEPPER_ID, env.WORKSTATION_PIN_PEPPER).key,
-  sessions: workstationSessions, service: workstationPinService,
+  sessions: workstationSessions, service: workstationPinService, roster:readWorkstationRoster,
 };
-export function createWorkstationPinRouter(deps = defaultWorkstationPinRouteDependencies) {
+export function createWorkstationPinRouter(deps:Omit<typeof defaultWorkstationPinRouteDependencies,"roster">&{roster?:typeof readWorkstationRoster} = defaultWorkstationPinRouteDependencies) {
   const router = Router();
   router.use((req, res, next) => {
     res.setHeader("Cache-Control", "no-store");
@@ -66,6 +67,17 @@ export function createWorkstationPinRouter(deps = defaultWorkstationPinRouteDepe
         sessionId: actor?.sessionId ?? null, idleSeconds: actor?.idleSeconds??pinIdleSeconds,
         csrfToken: workstationCsrf(deps.key(), credential, session) });
     } catch (error) { next(error); }
+  });
+  router.get("/roster",async(req,res,next)=>{
+    try{
+      const query=z.object({search:z.string().max(80).default(""),page:z.coerce.number().int().min(1).max(1000).default(1)}).strict().safeParse(req.query);
+      if(!query.success){res.status(400).json({error:{code:"VALIDATION_ERROR"}});return;}
+      const credential=String(res.locals.pinCredential);
+      if(!deps.roster||!await deps.sessions.credential(credential)){res.status(401).json({error:{code:"PIN_CREDENTIAL_INVALID"}});return;}
+      const roster=await deps.roster(credential,query.data.search,query.data.page);
+      if(!roster||!await deps.sessions.credential(credential)){res.status(401).json({error:{code:"PIN_CREDENTIAL_INVALID"}});return;}
+      res.json(roster);
+    }catch(error){next(error);}
   });
   for (const path of ["/login", "/switch"]) router.post(path, async (req, res, next) => {
     try {
