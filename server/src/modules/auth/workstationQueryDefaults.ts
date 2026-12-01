@@ -1,0 +1,114 @@
+import sql from "mssql";
+import { getPlatformDbPool } from "../../config/database.js";
+import { QueryDeliveryError } from "../queryDefinition/queryDelivery.js";
+
+export const defaultModes=["PERSONAL_FIRST","DEVICE_FIRST","FIXED"] as const;
+export type DefaultMode=typeof defaultModes[number];
+export type DeviceDefault={mode:DefaultMode;queryId:number|null;revision:number};
+export type QueryDefaults={available:boolean;device:DeviceDefault;personalQueryId:number|null};
+const emptyDevice=():DeviceDefault=>({mode:"PERSONAL_FIRST",queryId:null,revision:0});
+export const emptyQueryDefaults=():QueryDefaults=>({available:false,device:emptyDevice(),personalQueryId:null});
+const id=(value:unknown):number|null=>{
+ if(value===null||value===undefined)return null;
+ const n=Number(value);if(!Number.isSafeInteger(n)||n<=0)throw Error("PIN_DEFAULTS_SCHEMA_INVALID");return n;
+};
+export function resolveQueryDefault(prefs:QueryDefaults,eligibleIds:number[]){
+ const allowed=(candidate:number|null)=>candidate!==null&&eligibleIds.includes(candidate)?candidate:null;
+ const personal=allowed(prefs.personalQueryId),device=allowed(prefs.device.queryId);
+ return {available:prefs.available,mode:prefs.device.mode,personalQueryId:personal,
+  defaultQueryId:prefs.device.mode==="FIXED"?device:prefs.device.mode==="DEVICE_FIRST"?device??personal:personal??device};
+}
+export function assertFixedQueryDefault(device:DeviceDefault,queryId:number){
+ if(device.mode==="FIXED"&&device.queryId!==queryId)throw new QueryDeliveryError("PIN_FIXED_QUERY_REQUIRED",403);
+}
+async function pool(){const p=await getPlatformDbPool();if(!p)throw Error("PLATFORM_DB_NOT_CONFIGURED");return p;}
+async function request(tx?:sql.Transaction){return tx?new sql.Request(tx):(await pool()).request();}
+async function ready(tx?:sql.Transaction){
+ const row=(await (await request(tx)).query("SELECT OBJECT_ID(N'uqp.UserPinQueryDefault',N'U') AS Personal,OBJECT_ID(N'uqp.WorkstationPinQueryDefault',N'U') AS Device")).recordset[0];
+ if(!row)throw Error("PIN_DEFAULTS_SCHEMA_INVALID");
+ if(Boolean(row.Personal)!==Boolean(row.Device))throw Error("PIN_DEFAULTS_SCHEMA_INVALID");
+ return Boolean(row.Personal);
+}
+function deviceRow(row:any):DeviceDefault{
+ if(!row)return emptyDevice();
+ if(!defaultModes.includes(row.PreferenceMode)||!Number.isSafeInteger(Number(row.Revision))||Number(row.Revision)<1)throw Error("PIN_DEFAULTS_SCHEMA_INVALID");
+ return {mode:row.PreferenceMode,queryId:id(row.QueryDefinitionId),revision:Number(row.Revision)};
+}
+async function readDevice(workstationId:number,tx?:sql.Transaction):Promise<DeviceDefault>{
+ if(!await ready(tx))return emptyDevice();
+ return deviceRow((await (await request(tx)).input("station",sql.BigInt,workstationId).query(
+  "SELECT QueryDefinitionId,PreferenceMode,Revision FROM uqp.WorkstationPinQueryDefault WHERE WorkstationId=@station")).recordset[0]);
+}
+async function read(workstationId:number,userId:number,tx?:sql.Transaction):Promise<QueryDefaults>{
+ if(!await ready(tx))return emptyQueryDefaults();
+ const rows=(await (await request(tx)).input("station",sql.BigInt,workstationId).input("user",sql.BigInt,userId).query(
+  "SELECT QueryDefinitionId,PreferenceMode,Revision FROM uqp.WorkstationPinQueryDefault WHERE WorkstationId=@station; SELECT QueryDefinitionId FROM uqp.UserPinQueryDefault WHERE UserId=@user;")).recordsets as unknown as any[][];
+ return {available:true,device:deviceRow(rows[0]?.[0]),personalQueryId:id(rows[1]?.[0]?.QueryDefinitionId)};
+}
+async function transaction<T>(work:(tx:sql.Transaction)=>Promise<T>):Promise<T>{
+ const tx=new sql.Transaction(await pool());await tx.begin(sql.ISOLATION_LEVEL.SERIALIZABLE);
+ try{const result=await work(tx);await tx.commit();return result;}
+ catch(error){await tx.rollback().catch(()=>{});throw error;}
+}
+async function requireSchema(tx:sql.Transaction){if(!await ready(tx))throw Error("PIN_DEFAULTS_SCHEMA_REQUIRED");}
+async function savePersonal(userId:number,queryId:number|null,validate:(tx:sql.Transaction)=>Promise<void>){
+ return transaction(async tx=>{
+  await requireSchema(tx);await validate(tx);
+  const req=(await request(tx)).input("user",sql.BigInt,userId).input("query",sql.BigInt,queryId);
+  await req.query(`
+   IF @query IS NULL DELETE FROM uqp.UserPinQueryDefault WHERE UserId=@user;
+   ELSE IF EXISTS(SELECT 1 FROM uqp.UserPinQueryDefault WITH(UPDLOCK,HOLDLOCK) WHERE UserId=@user)
+     UPDATE uqp.UserPinQueryDefault SET QueryDefinitionId=@query,UpdatedAtUtc=SYSUTCDATETIME() WHERE UserId=@user;
+   ELSE INSERT INTO uqp.UserPinQueryDefault(UserId,QueryDefinitionId) VALUES(@user,@query);`);
+  await validate(tx);
+ });
+}
+async function requireAdmin(actor:number,tx?:sql.Transaction){
+ const result=await (await request(tx)).input("actor",sql.BigInt,actor).query(`
+ SELECT u.Id FROM uqp.AppUser u WHERE u.Id=@actor AND u.IsActive=1 AND EXISTS(
+  SELECT 1 FROM uqp.UserRole ur JOIN uqp.Role r ON r.Id=ur.RoleId
+  WHERE ur.UserId=u.Id AND r.Code=N'SYSTEM_ADMIN' AND r.IsActive=1)`);
+ if(result.recordset.length!==1)throw Error("WORKSTATION_PIN_ADMIN_REQUIRED");
+}
+async function adminRead(workstationId:number,actor:number){
+ await requireAdmin(actor);
+ if(!await ready())return {available:false,device:emptyDevice(),queries:[]};
+ const result=await (await request()).input("station",sql.BigInt,workstationId).query(`
+ SELECT Id FROM uqp.SharedWorkstation WHERE Id=@station AND PurposeCode=N'SHARED_QUERY' AND RetiredAtUtc IS NULL;
+ SELECT Id,Code,Name FROM uqp.QueryDefinition WHERE IsPublished=1 AND IsActive=1 AND IsArchived=0 AND ShowInPortal=1 ORDER BY Name,Id;`);
+ const sets=result.recordsets as unknown as any[][];
+ if(sets[0]?.length!==1)throw Error("WORKSTATION_NOT_FOUND");
+ const queries=(sets[1]??[]).map(q=>({id:id(q.Id)!,code:String(q.Code),name:String(q.Name)}));
+ return {available:true,device:await readDevice(workstationId),queries};
+}
+async function adminSave(workstationId:number,actor:number,input:{mode:DefaultMode;queryId:number|null;expectedRevision:number}){
+ return transaction(async tx=>{
+  await requireSchema(tx);
+  await (await request(tx)).query(`DECLARE @lock INT;
+    EXEC @lock=sys.sp_getapplock @Resource='uqp.workstation.config',@LockMode='Exclusive',@LockOwner='Transaction',@LockTimeout=5000;
+    IF @lock<0 THROW 51931,'WORKSTATION_CONFIG_BUSY',1;`);
+  await requireAdmin(actor,tx);
+  const station=await (await request(tx)).input("station",sql.BigInt,workstationId).query(
+   "SELECT Id FROM uqp.SharedWorkstation WITH(UPDLOCK,HOLDLOCK) WHERE Id=@station AND PurposeCode=N'SHARED_QUERY' AND RetiredAtUtc IS NULL");
+  if(station.recordset.length!==1)throw Error("WORKSTATION_NOT_FOUND");
+  const before=await readDevice(workstationId,tx);
+  if(before.revision!==input.expectedRevision||before.revision>=2147483647)throw Error("PIN_DEFAULTS_REVISION_STALE");
+  if(!defaultModes.includes(input.mode)||(input.mode==="FIXED"&&input.queryId===null))throw Error("PIN_DEFAULTS_QUERY_INVALID");
+  if(input.queryId!==null){
+   const q=await (await request(tx)).input("query",sql.BigInt,input.queryId).query(
+    "SELECT Id FROM uqp.QueryDefinition WITH(HOLDLOCK) WHERE Id=@query AND IsPublished=1 AND IsActive=1 AND IsArchived=0 AND ShowInPortal=1");
+   if(q.recordset.length!==1)throw Error("PIN_DEFAULTS_QUERY_INVALID");
+  }
+  const next=before.revision+1;
+  await (await request(tx)).input("station",sql.BigInt,workstationId).input("query",sql.BigInt,input.queryId)
+   .input("mode",sql.NVarChar(20),input.mode).input("revision",sql.Int,next).query(`
+    IF EXISTS(SELECT 1 FROM uqp.WorkstationPinQueryDefault WITH(UPDLOCK,HOLDLOCK) WHERE WorkstationId=@station)
+      UPDATE uqp.WorkstationPinQueryDefault SET QueryDefinitionId=@query,PreferenceMode=@mode,Revision=@revision,UpdatedAtUtc=SYSUTCDATETIME() WHERE WorkstationId=@station;
+    ELSE INSERT INTO uqp.WorkstationPinQueryDefault(WorkstationId,QueryDefinitionId,PreferenceMode,Revision) VALUES(@station,@query,@mode,@revision);`);
+  await (await request(tx)).input("actor",sql.BigInt,actor).input("details",sql.NVarChar(sql.MAX),JSON.stringify({workstationId,...input,revision:next})).query(`
+   INSERT INTO uqp.AuditLog(EventType,EventCategory,IsImportant,UserId,Status,ParametersJson,CompletedAtUtc)
+   VALUES(N'WORKSTATION_QUERY_DEFAULT_UPDATED',N'SECURITY',1,@actor,N'SUCCESS',@details,SYSUTCDATETIME());`);
+  return {mode:input.mode,queryId:input.queryId,revision:next};
+ });
+}
+export const workstationQueryDefaults={read,readDevice,savePersonal,adminRead,adminSave};

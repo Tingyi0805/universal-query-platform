@@ -1,0 +1,53 @@
+/*
+TEST ENVIRONMENT ONLY. Apply once manually to the verified existing test DB.
+No data or authentication changes. No automatic execution by updater/runtime.
+*/
+SET NOCOUNT ON;
+SET XACT_ABORT ON;
+IF @@SERVERNAME <> N'EINOV-VPN' OR DB_NAME() <> N'UniversalQueryPlatform'
+    THROW 51931,'PIN_DEFAULTS_TEST_TARGET_MISMATCH',1;
+IF @@TRANCOUNT<>0 THROW 51931,'PIN_DEFAULTS_EXTERNAL_TRANSACTION_NOT_ALLOWED',1;
+IF OBJECT_ID(N'uqp.SharedWorkstation',N'U') IS NULL
+ OR OBJECT_ID(N'uqp.AppUser',N'U') IS NULL
+ OR COL_LENGTH(N'uqp.QueryDefinition',N'ShowInPortal') IS NULL
+ OR COL_LENGTH(N'uqp.SharedWorkstation',N'SwitchVersion') IS NULL
+    THROW 51931,'PIN_DEFAULTS_BASELINE_REQUIRED',1;
+BEGIN TRY
+ BEGIN TRANSACTION;
+ IF OBJECT_ID(N'uqp.UserPinQueryDefault',N'U') IS NULL
+ BEGIN
+  CREATE TABLE uqp.UserPinQueryDefault (
+   UserId BIGINT NOT NULL PRIMARY KEY,
+   QueryDefinitionId BIGINT NOT NULL,
+   UpdatedAtUtc DATETIME2(3) NOT NULL DEFAULT SYSUTCDATETIME(),
+   CONSTRAINT FK_UserPinQueryDefault_User FOREIGN KEY(UserId) REFERENCES uqp.AppUser(Id) ON DELETE CASCADE,
+   CONSTRAINT FK_UserPinQueryDefault_Query FOREIGN KEY(QueryDefinitionId) REFERENCES uqp.QueryDefinition(Id) ON DELETE CASCADE
+  );
+ END;
+ IF OBJECT_ID(N'uqp.WorkstationPinQueryDefault',N'U') IS NULL
+ BEGIN
+  CREATE TABLE uqp.WorkstationPinQueryDefault (
+   WorkstationId BIGINT NOT NULL PRIMARY KEY,
+   QueryDefinitionId BIGINT NULL,
+   PreferenceMode NVARCHAR(20) NOT NULL,
+   Revision INT NOT NULL,
+   UpdatedAtUtc DATETIME2(3) NOT NULL DEFAULT SYSUTCDATETIME(),
+   CONSTRAINT CK_WorkstationPinQueryDefault_Mode CHECK (PreferenceMode IN (N'PERSONAL_FIRST',N'DEVICE_FIRST',N'FIXED')),
+   CONSTRAINT CK_WorkstationPinQueryDefault_Revision CHECK (Revision>0),
+   CONSTRAINT FK_WorkstationPinQueryDefault_Station FOREIGN KEY(WorkstationId) REFERENCES uqp.SharedWorkstation(Id) ON DELETE CASCADE,
+   CONSTRAINT FK_WorkstationPinQueryDefault_Query FOREIGN KEY(QueryDefinitionId) REFERENCES uqp.QueryDefinition(Id) ON DELETE SET NULL
+  );
+ END;
+ IF COL_LENGTH(N'uqp.UserPinQueryDefault',N'QueryDefinitionId')<>8
+ OR COL_LENGTH(N'uqp.WorkstationPinQueryDefault',N'QueryDefinitionId')<>8
+ OR COL_LENGTH(N'uqp.WorkstationPinQueryDefault',N'PreferenceMode')<>40
+ OR COL_LENGTH(N'uqp.WorkstationPinQueryDefault',N'Revision')<>4
+ OR NOT EXISTS (SELECT 1 FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID(N'uqp.WorkstationPinQueryDefault') AND name=N'CK_WorkstationPinQueryDefault_Mode' AND is_disabled=0 AND is_not_trusted=0)
+    THROW 51931,'PIN_DEFAULTS_SCHEMA_MISMATCH',1;
+ COMMIT;
+ SELECT N'PIN_QUERY_DEFAULTS_931_PASS' AS Result,@@SERVERNAME AS ServerName,DB_NAME() AS DatabaseName;
+END TRY
+BEGIN CATCH
+ IF XACT_STATE()<>0 ROLLBACK;
+ THROW;
+END CATCH;
