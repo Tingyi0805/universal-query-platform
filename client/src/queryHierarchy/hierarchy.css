@@ -218,7 +218,7 @@
   z-index: 60;
   box-shadow: 0 0 0 100vmax #0008;
 }
-.hierarchy-page-detail { position: fixed; inset: 0; overflow: auto; z-index: 60; margin: 0; border-radius: 0; }
+.hierarchy-page-detail, .hierarchy-page-full { position: fixed; inset: 0; overflow: auto; z-index: 60; margin: 0; border-radius: 0; }
 @media (max-width: 640px) {
   .hierarchy-editor, .hierarchy-workspace { padding: 12px; }
   .hierarchy-workspace .hierarchy-search { grid-template-columns: minmax(0, 1fr); padding: 12px; }
@@ -229,4 +229,34 @@
   .hierarchy-save-bar > button { width: 100%; }
   .hierarchy-workspace .hierarchy-pagination .runtime-page-buttons { width: 100%; justify-content: space-between; }
   .hierarchy-layer-MODAL { inset: 4vh 8px; }
+}
+
+/* Shared runtime presentation: PIN root and PAGE details have the same viewport
+   and controls. The three font sizes are presentation only, not query state. */
+.hierarchy-workspace[data-font-size="small"] { --hierarchy-text: 13px; --hierarchy-title: 18px; --hierarchy-caption: 12px; }
+.hierarchy-workspace[data-font-size="medium"] { --hierarchy-text: 16px; --hierarchy-title: 22px; --hierarchy-caption: 14px; }
+.hierarchy-workspace[data-font-size="large"] { --hierarchy-text: 20px; --hierarchy-title: 26px; --hierarchy-caption: 16px; }
+.hierarchy-workspace[data-font-size] { font-size: var(--hierarchy-text); }
+.hierarchy-workspace[data-font-size] .hierarchy-runtime-heading h2 { font-size: var(--hierarchy-title); }
+.hierarchy-workspace[data-font-size] .hierarchy-runtime-heading p,
+.hierarchy-workspace[data-font-size] .hierarchy-results-heading > span,
+.hierarchy-workspace[data-font-size] .hierarchy-hint,
+.hierarchy-workspace[data-font-size] dt { font-size: var(--hierarchy-caption); }
+.hierarchy-workspace[data-font-size] .hierarchy-results-heading h3,
+.hierarchy-workspace[data-font-size] .hierarchy-table-shell table,
+.hierarchy-workspace[data-font-size] .hierarchy-table-shell :is(th, td),
+.hierarchy-workspace[data-font-size] .hierarchy-search label,
+.hierarchy-workspace[data-font-size] .hierarchy-search :is(input, select, button),
+.hierarchy-workspace[data-font-size] .hierarchy-toolbar :is(button, select, label),
+.hierarchy-workspace[data-font-size] .hierarchy-pagination :is(button, span),
+.hierarchy-workspace[data-font-size] .hierarchy-cards :is(button, dd, summary),
+.hierarchy-workspace[data-font-size] .hierarchy-table-shell :is(button, summary) { font-size: var(--hierarchy-text); }
+.hierarchy-workspace .hierarchy-font-control { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; margin: 0; white-space: nowrap; }
+.hierarchy-workspace .hierarchy-font-control select { min-height: 44px; min-width: 64px; padding: 6px 10px; border: 1px solid #cbd6e5; border-radius: 9px; background: white; color: inherit; }
+.workstation-pin .hierarchy-workspace .hierarchy-search { max-width: none; }
+.workstation-pin .hierarchy-workspace .hierarchy-font-control { flex-direction: row; }
+.hierarchy-page-full .hierarchy-table-shell { max-height: none; }
+.hierarchy-page-full .hierarchy-toolbar > button { min-height: 44px; }
+@media (max-width: 640px) {
+ .hierarchy-workspace .hierarchy-font-control { flex: 1 1 100%; }
 }

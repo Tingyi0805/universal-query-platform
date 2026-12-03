@@ -1,7 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 async function setup(page: Page, hierarchy=false, defaultsEnabled=false) {
   const state = { user: null as { id: number; username: string; displayName: string } | null, sessionId: null as string | null,
-    failLogin: false, locks: 0, logins: 0, executes:0, mode:"PERSONAL_FIRST" as "PERSONAL_FIRST"|"DEVICE_FIRST"|"FIXED", deviceDefault:4 as number|null, personal:{} as Record<string,number|null>, personalExecution:{} as Record<string,string>,deviceExecution:"MANUAL",required:false,pending: null as (() => void) | null, delay: false, hierarchyRequests:[] as {path:string;csrf:string|null;authorization:string|null}[] };
+    failLogin: false, locks: 0, logins: 0, executes:0, mode:"PERSONAL_FIRST" as "PERSONAL_FIRST"|"DEVICE_FIRST"|"FIXED", deviceDefault:4 as number|null, personal:{} as Record<string,number|null>, personalExecution:{} as Record<string,string>,deviceExecution:"MANUAL",required:false,expireHierarchy:false,pending: null as (() => void) | null, delay: false, hierarchyRequests:[] as {path:string;csrf:string|null;authorization:string|null}[] };
   await page.route("**/api/workstations/current/**", async route => {
     const path = new URL(route.request().url()).pathname.split("/current")[1]!;
     let body: unknown = {};
@@ -34,6 +34,7 @@ async function setup(page: Page, hierarchy=false, defaultsEnabled=false) {
       else if(route.request().method()==="DELETE")body={status:"OK"};
       else{
         if(child&&state.delay)await new Promise<void>(resolve=>{state.pending=resolve;});
+        if(state.expireHierarchy){await route.fulfill({status:410,json:{error:{code:"HIERARCHY_CONTEXT_EXPIRED"}}});return;}
         body={contextId:"A".repeat(43),expiresAtUtc:new Date(Date.now()+120000).toISOString(),depth:child?2:1,trail:child?["主層","明細"]:["主層"],query:{name:child?"明細":"主層"},layout:"TABLE",controls:{page:1,search:null,sort:null},result:{columns:[{name:"ROOM"}],rows:[{ROOM:child?`${actor}-DETAIL-ONLY`:`${actor}-ROOT-ONLY`}]},pagination:{page:1,pageSize:20,totalRows:1,totalPages:1,capped:false},columns:[{key:"c0",name:"ROOM",label:"房間",canFilter:true,alignment:"LEFT"}],rowRefs:["B".repeat(43)],actions:child?[]:[{id:"open",label:"明細",trigger:"COLUMN",display:"PAGE",columnKey:"c0"}]};
       }
     }
@@ -125,7 +126,7 @@ test("late child response after a PIN lock cannot repopulate the new identity",a
  await page.getByRole("button",{name:"開啟多層分頁查詢",exact:true}).click();
  state.delay=true;await page.getByRole("button",{name:"A-ROOT-ONLY",exact:true}).click();
  await expect.poll(()=>state.pending!==null).toBe(true);
- await page.getByRole("button",{name:"鎖定／切換使用者"}).click();
+ await page.getByRole("button",{name:"鎖定工作站並切換人員",exact:true}).click();
  await expect(page.getByLabel("PIN",{exact:true})).toBeVisible();
  await login(page,"B");
  state.pending?.();
@@ -246,4 +247,59 @@ test("unavailable automatic hierarchy does not fall back to unrequested executio
  await login(page);await expect(page.getByRole("status")).toContainText("預設多層分頁查詢目前不可使用");
  expect(state.executes).toBe(0);expect(state.hierarchyRequests).toHaveLength(0);
  await expect(page.getByRole("button",{name:"執行查詢",exact:true})).toBeEnabled();
+});
+
+test("PIN hierarchy context expiry at second layer locks the workstation and restores roster",async({page})=>{
+ await page.clock.install();const state=await setup(page,true);await login(page);
+ await page.getByLabel("查詢",{exact:true}).selectOption("4");
+ await page.getByRole("button",{name:"開啟多層分頁查詢",exact:true}).click();
+ await page.getByRole("button",{name:"A-ROOT-ONLY",exact:true}).click();
+ await expect(page.getByText("A-DETAIL-ONLY",{exact:true})).toBeVisible();
+ await page.clock.fastForward(121000);
+ await expect(page.getByRole("button",{name:"員工 B",exact:true})).toBeVisible();
+ await expect(page.getByLabel("PIN",{exact:true})).toHaveValue("");
+ await expect(page.getByRole("region",{name:"多層資料查詢"})).toHaveCount(0);
+ await expect(page.getByText("A-DETAIL-ONLY",{exact:true})).toHaveCount(0);
+ await expect(page.getByText(/查詢階層已到期/)).toHaveCount(0);
+ expect(state.locks).toBe(1);
+ await login(page,"B");
+ await expect(page.getByText("A-DETAIL-ONLY",{exact:true})).toHaveCount(0);
+});
+test("PIN server context expiry also locks without reissuing the root query",async({page})=>{
+ const state=await setup(page,true);await login(page);
+ await page.getByLabel("查詢",{exact:true}).selectOption("4");
+ await page.getByRole("button",{name:"開啟多層分頁查詢",exact:true}).click();
+ await expect(page.getByRole("button",{name:"A-ROOT-ONLY",exact:true})).toBeVisible();
+ state.expireHierarchy=true;
+ await page.getByRole("button",{name:"A-ROOT-ONLY",exact:true}).click();
+ await expect(page.getByRole("button",{name:"員工 B",exact:true})).toBeVisible();
+ await expect(page.getByRole("region",{name:"多層資料查詢"})).toHaveCount(0);
+ expect(state.locks).toBe(1);
+ expect(state.hierarchyRequests.filter(r=>r.path.endsWith("/contexts")).length).toBe(1);
+});
+test("PIN root and PAGE details share fullscreen layout and three font sizes",async({page})=>{
+ const state=await setup(page,true);await login(page);
+ await page.getByLabel("查詢",{exact:true}).selectOption("4");
+ await page.getByRole("button",{name:"開啟多層分頁查詢",exact:true}).click();
+ const workspace=page.getByRole("region",{name:"多層資料查詢"});
+ const font=workspace.getByLabel("字體大小");
+ await expect(workspace).toHaveCSS("position","fixed");
+ await expect(font).toHaveValue("medium");
+ await expect(workspace.locator("table")).toHaveCSS("font-size","16px");
+ const queries=state.hierarchyRequests.length;
+ await font.selectOption("large");await expect(workspace.locator("table")).toHaveCSS("font-size","20px");
+ await font.selectOption("small");await expect(workspace.locator("table")).toHaveCSS("font-size","13px");
+ expect(state.hierarchyRequests.length).toBe(queries);
+ await font.selectOption("large");
+ await workspace.getByRole("button",{name:"A-ROOT-ONLY",exact:true}).click();
+ await expect(workspace.getByText("A-DETAIL-ONLY",{exact:true})).toBeVisible();
+ await expect(workspace).toHaveCSS("position","fixed");
+ await expect(font).toHaveValue("large");
+ await expect(workspace.locator("table")).toHaveCSS("font-size","20px");
+ await workspace.getByRole("button",{name:"返回上一層"}).click();
+ await expect(workspace.getByRole("button",{name:"A-ROOT-ONLY",exact:true})).toBeVisible();
+ await expect(font).toHaveValue("large");
+ await page.setViewportSize({width:390,height:844});
+ await expect(workspace.getByRole("button",{name:"鎖定工作站並切換人員"})).toBeVisible();
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });
