@@ -528,6 +528,8 @@ jobs:
           cache-dependency-path: server/package-lock.json
       - run: npm install --global npm@12.2.1
       - run: npm ci
+        env:
+          npm_config_build_from_source: odbc
       - name: Load Windows native dependencies on Node 24.22.1 ABI 137
         run: node ../tools/test-pr83-node-runtime.mjs .
       - name: Locate OpenSSL for synthetic credential tests

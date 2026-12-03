@@ -22,6 +22,8 @@ jobs:
         with:
           node-version: 24.22.1
           architecture: x64
+      - name: Pin npm to verified dependency toolchain
+        run: npm install --global npm@12.2.1
       - name: Verify combined baseline and native ABI
         shell: pwsh
         run: |
@@ -34,10 +36,16 @@ jobs:
       - name: Build and focused hierarchy regression
         working-directory: server
         shell: pwsh
+        env:
+          npm_config_build_from_source: odbc
         run: |
           $ErrorActionPreference = 'Stop'
           npm ci
           if ($LASTEXITCODE) { throw 'SERVER_NPM_CI_FAILED' }
+          npm audit --omit=dev --audit-level=low
+          if ($LASTEXITCODE) { throw 'SERVER_RUNTIME_AUDIT_FAILED' }
+          npm audit --audit-level=low
+          if ($LASTEXITCODE) { throw 'SERVER_FULL_AUDIT_FAILED' }
           node --import tsx --test --test-concurrency=1 src/modules/queryDefinition/queryHierarchy.service.test.ts src/modules/queryDefinition/queryHierarchy.repository.test.ts src/modules/queryDefinition/queryHierarchy.routes.test.ts src/modules/dataset/datasetManagementApproval.policy.test.ts src/modules/dataset/datasetManagementApproval.revision.test.ts
           if ($LASTEXITCODE) { throw 'HIERARCHY_REGRESSION_FAILED' }
           npm run typecheck
