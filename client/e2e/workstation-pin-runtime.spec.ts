@@ -277,7 +277,7 @@ test("PIN server context expiry also locks without reissuing the root query",asy
  expect(state.locks).toBe(1);
  expect(state.hierarchyRequests.filter(r=>r.path.endsWith("/contexts")).length).toBe(1);
 });
-test("PIN root and PAGE details share fullscreen layout and three font sizes",async({page})=>{
+test("PIN root and PAGE details share fullscreen layout and four font sizes",async({page})=>{
  const state=await setup(page,true);await login(page);
  await page.getByLabel("查詢",{exact:true}).selectOption("4");
  await page.getByRole("button",{name:"開啟多層分頁查詢",exact:true}).click();
@@ -289,6 +289,7 @@ test("PIN root and PAGE details share fullscreen layout and three font sizes",as
  const queries=state.hierarchyRequests.length;
  await font.selectOption("large");await expect(workspace.locator("table")).toHaveCSS("font-size","20px");
  await font.selectOption("small");await expect(workspace.locator("table")).toHaveCSS("font-size","13px");
+ await font.selectOption("extra-large");await expect(workspace.locator("table")).toHaveCSS("font-size","26px");
  expect(state.hierarchyRequests.length).toBe(queries);
  await font.selectOption("large");
  await workspace.getByRole("button",{name:"A-ROOT-ONLY",exact:true}).click();
@@ -302,4 +303,39 @@ test("PIN root and PAGE details share fullscreen layout and three font sizes",as
  await page.setViewportSize({width:390,height:844});
  await expect(workspace.getByRole("button",{name:"鎖定工作站並切換人員"})).toBeVisible();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+});
+
+test("PIN normal query and hierarchy share four font sizes without requery and reset on lock",async({page})=>{
+ const state=await setup(page,true);await login(page);await query(page);
+ const normal=page.getByLabel("一般查詢字體大小",{exact:true});
+ const result=page.locator(".workstation-results table");
+ await expect(result.getByText("A-ROOM-ONLY")).toBeVisible();
+ await expect(normal).toHaveValue("medium");
+ for(const [size,pixels] of [["small","13px"],["medium","16px"],["large","20px"],["extra-large","26px"]] as const){
+  await normal.selectOption(size);
+  await expect(result.locator("td").first()).toHaveCSS("font-size",pixels);
+ }
+ expect(state.executes).toBe(1);
+ await page.getByRole("button",{name:"開啟多層分頁查詢",exact:true}).click();
+ const workspace=page.getByRole("region",{name:"多層資料查詢"});
+ const font=workspace.getByLabel("字體大小",{exact:true});
+ await expect(font).toHaveValue("extra-large");
+ await expect(workspace.locator("table")).toHaveCSS("font-size","26px");
+ await workspace.getByRole("button",{name:"A-ROOT-ONLY",exact:true}).click();
+ await expect(workspace.getByText("A-DETAIL-ONLY",{exact:true})).toBeVisible();
+ await expect(font).toHaveValue("extra-large");
+ const requestCount=state.hierarchyRequests.length;
+ await font.selectOption("large");
+ await expect(workspace.locator("table")).toHaveCSS("font-size","20px");
+ expect(state.hierarchyRequests.length).toBe(requestCount);
+ await workspace.getByRole("button",{name:"關閉並清除查詢"}).click();
+ await expect(normal).toHaveValue("large");
+ await page.getByRole("button",{name:"執行查詢",exact:true}).click();
+ await expect(result.locator("td").first()).toHaveCSS("font-size","20px");
+ await page.getByRole("button",{name:"鎖定／切換使用者"}).click();
+ await expect(page.getByLabel("PIN",{exact:true})).toBeVisible();
+ await expect(result).toHaveCount(0);
+ await login(page,"B");await query(page);
+ await expect(normal).toHaveValue("medium");
+ await expect(result.locator("td").first()).toHaveCSS("font-size","16px");
 });

@@ -232,10 +232,11 @@
 }
 
 /* Shared runtime presentation: PIN root and PAGE details have the same viewport
-   and controls. The three font sizes are presentation only, not query state. */
-.hierarchy-workspace[data-font-size="small"] { --hierarchy-text: 13px; --hierarchy-title: 18px; --hierarchy-caption: 12px; }
-.hierarchy-workspace[data-font-size="medium"] { --hierarchy-text: 16px; --hierarchy-title: 22px; --hierarchy-caption: 14px; }
-.hierarchy-workspace[data-font-size="large"] { --hierarchy-text: 20px; --hierarchy-title: 26px; --hierarchy-caption: 16px; }
+   and controls. The four font sizes are presentation only, not query state. */
+:is(.hierarchy-workspace, .workstation-pin)[data-font-size="small"] { --hierarchy-text: 13px; --hierarchy-title: 18px; --hierarchy-caption: 12px; }
+:is(.hierarchy-workspace, .workstation-pin)[data-font-size="medium"] { --hierarchy-text: 16px; --hierarchy-title: 22px; --hierarchy-caption: 14px; }
+:is(.hierarchy-workspace, .workstation-pin)[data-font-size="large"] { --hierarchy-text: 20px; --hierarchy-title: 26px; --hierarchy-caption: 16px; }
+:is(.hierarchy-workspace, .workstation-pin)[data-font-size="extra-large"] { --hierarchy-text: 26px; --hierarchy-title: 32px; --hierarchy-caption: 20px; }
 .hierarchy-workspace[data-font-size] { font-size: var(--hierarchy-text); }
 .hierarchy-workspace[data-font-size] .hierarchy-runtime-heading h2 { font-size: var(--hierarchy-title); }
 .hierarchy-workspace[data-font-size] .hierarchy-runtime-heading p,
@@ -252,7 +253,7 @@
 .hierarchy-workspace[data-font-size] .hierarchy-cards :is(button, dd, summary),
 .hierarchy-workspace[data-font-size] .hierarchy-table-shell :is(button, summary) { font-size: var(--hierarchy-text); }
 .hierarchy-workspace .hierarchy-font-control { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; margin: 0; white-space: nowrap; }
-.hierarchy-workspace .hierarchy-font-control select { min-height: 44px; min-width: 64px; padding: 6px 10px; border: 1px solid #cbd6e5; border-radius: 9px; background: white; color: inherit; }
+.hierarchy-workspace .hierarchy-font-control select { min-height: 44px; min-width: 80px; padding: 6px 10px; border: 1px solid #cbd6e5; border-radius: 9px; background: white; color: inherit; }
 .workstation-pin .hierarchy-workspace .hierarchy-search { max-width: none; }
 .workstation-pin .hierarchy-workspace .hierarchy-font-control { flex-direction: row; }
 .hierarchy-page-full .hierarchy-table-shell { max-height: none; }
