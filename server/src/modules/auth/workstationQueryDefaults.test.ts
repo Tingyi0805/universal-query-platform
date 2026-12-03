@@ -26,3 +26,10 @@ test("execution mode follows the selected personal or device preference, never a
  assert.equal(resolveQueryDefault(prefs,[4,5]).defaultExecutionMode,"MANUAL");
  assert.equal(resolveQueryDefault(p,[]).defaultExecutionMode,"MANUAL");
 });
+
+test("device font does not depend on the selected query or personal preference",()=>{
+ const p:QueryDefaults={...prefs,device:{...prefs.device,queryId:null,fontSize:"extra-large"}};
+ assert.equal(resolveQueryDefault(p,[4]).deviceFontSize,"extra-large");
+ assert.equal(resolveQueryDefault(p,[]).deviceFontSize,"extra-large");
+ assert.equal(resolveQueryDefault(prefs,[4]).deviceFontSize,"medium");
+});

@@ -63,7 +63,7 @@ export function createWorkstationQueryRouter(sessions = workstationSessions,
       const current = await identity(req);
       if (JSON.stringify(current) !== JSON.stringify(actor)) throw new QueryDeliveryError("PIN_SESSION_INVALID", 401);
       if(preferences){const latest=await preferences.read(binding.workstationId,actor.userId);if(JSON.stringify(latest)!==JSON.stringify(prefs))throw new QueryDeliveryError("PIN_DEFAULTS_CHANGED",409);}
-      res.json({ queries: safe,defaults:resolveQueryDefault(prefs,safe.map(q=>q.id)) });
+      res.json({ queries: safe,workstationId:binding.workstationId,defaults:resolveQueryDefault(prefs,safe.map(q=>q.id)) });
     } catch (error) { next(error); }
   });
   router.put("/default",async(req,res,next)=>{

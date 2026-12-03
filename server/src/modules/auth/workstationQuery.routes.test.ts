@@ -86,7 +86,7 @@ test("PIN HTTP exposes hierarchy runtime only, hidden child absent in launcher, 
 
 test("PIN defaults use only verified actor and visible authorized root queries; fixed mode denies direct routes",()=>fixture(async f=>{
  const first=await f.request("/");assert.equal(first.status,200);
- assert.equal((await first.json()).defaults.defaultQueryId,4);
+ const payload=await first.json();assert.equal(payload.defaults.defaultQueryId,4);assert.equal(payload.workstationId,7);assert.equal(payload.defaults.deviceFontSize,"medium");
  assert.equal((await f.request("/default","PUT","",{queryId:4})).status,401);
  assert.equal((await f.request("/default","PUT",undefined,{queryId:4,userId:99})).status,400);
  assert.equal((await f.request("/default","PUT",undefined,{queryId:2})).status,403);

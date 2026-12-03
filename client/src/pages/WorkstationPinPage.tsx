@@ -10,7 +10,7 @@ import {executionModes,queryExecutionLabels,hasRequiredQueryValues,type QueryExe
 type Session = { user: { id: number; username: string; displayName: string } | null; sessionId: string | null; csrfToken: string; idleSeconds: number };
 type Roster={workstation:{code:string;name:string};pinLength:number;users:{username:string;displayName:string}[];page:number;hasNext:boolean};
 type Query = { id: number; code: string; name: string };
-type QueryDefaults={available:boolean;mode:"PERSONAL_FIRST"|"DEVICE_FIRST"|"FIXED";personalQueryId:number|null;defaultQueryId:number|null;personalExecutionMode?:QueryExecutionMode;defaultExecutionMode?:QueryExecutionMode};
+type QueryDefaults={available:boolean;mode:"PERSONAL_FIRST"|"DEVICE_FIRST"|"FIXED";personalQueryId:number|null;defaultQueryId:number|null;personalExecutionMode?:QueryExecutionMode;defaultExecutionMode?:QueryExecutionMode;deviceFontSize?:QueryFontSize};
 type AutoIntent={sessionId:string;queryId:string;mode:"EXECUTE"|"HIERARCHY"};
 const noDefaults:QueryDefaults={available:false,mode:"PERSONAL_FIRST",personalQueryId:null,defaultQueryId:null};
 type Parameter = { name: string; label: string; dataType: string; isRequired: boolean; runtimeDefaultValue?: unknown; optionMode: string };
@@ -27,6 +27,32 @@ export function WorkstationPinPage() {
   const [queries, setQueries] = useState<Query[]>([]), [queryId, setQueryId] = useState("");
   const [queryReady,setQueryReady]=useState(false);
   const [queryFontSize,setQueryFontSize]=useState<QueryFontSize>("medium");
+  const fontPreference=useRef<{station:number;baseline:QueryFontSize;value:QueryFontSize}|null>(null);
+  const validFont=(value:unknown):value is QueryFontSize=>value==="small"||value==="medium"||value==="large"||value==="extra-large";
+  const fontKey=(station:number)=>"uqp.workstation.font."+station;
+  function applyDeviceFont(station:unknown,baseline:unknown){
+    const size=validFont(baseline)?baseline:"medium";
+    if(typeof station!=="number"||!Number.isSafeInteger(station)||station<=0){fontPreference.current=null;setQueryFontSize(size);return;}
+    let value=size;
+    const previous=fontPreference.current;
+    if(previous?.station===station&&previous.baseline===size)value=previous.value;
+    try{
+      const raw=localStorage.getItem(fontKey(station));
+      if(raw!==null){
+        const saved=JSON.parse(raw);
+        if(saved?.baseline===size&&validFont(saved.value))value=saved.value;
+        else {localStorage.removeItem(fontKey(station));value=size;}
+      }
+    }catch{/* Storage may be blocked; retain the in-memory display preference. */}
+    fontPreference.current={station,baseline:size,value};setQueryFontSize(value);
+  }
+  function changeQueryFont(value:QueryFontSize){
+    if(!current.current?.user||!validFont(value))return;
+    setQueryFontSize(value);
+    const preference=fontPreference.current;if(!preference)return;
+    preference.value=value;
+    try{localStorage.setItem(fontKey(preference.station),JSON.stringify({baseline:preference.baseline,value}));}catch{/* Cosmetic preference only. */}
+  }
   const [defaults,setDefaults]=useState<QueryDefaults>(noDefaults),[savingDefault,setSavingDefault]=useState(false);
   const [personalMode,setPersonalMode]=useState<QueryExecutionMode>("MANUAL"),[autoIntent,setAutoIntent]=useState<AutoIntent|null>(null);
   const consumedAuto=useRef<string|null>(null);
@@ -41,7 +67,7 @@ export function WorkstationPinPage() {
     window.dispatchEvent(new Event("uqp-hierarchy-close"));
     bootEpoch.current++;rosterFence.current.clear();setRoster(null);setRosterSearch("");
     fence.current.clear(); queryFence.current.clear(); selection.current++; updateSession(null); setUsername(""); setPin(""); setCredential("");
-    setAutoIntent(null);setPersonalMode("MANUAL");consumedAuto.current=null;setQueryFontSize("medium");
+    setAutoIntent(null);setPersonalMode("MANUAL");consumedAuto.current=null;
     setQueries([]); setDefaults(noDefaults);setSavingDefault(false);setQueryId(""); setQueryReady(false); setParameters([]); setValues({}); setResult(null); setMessage("");
   }
   const call = <T,>(path: string, method = "GET", body?: unknown, csrf = current.current?.csrfToken, keepalive = false) =>
@@ -75,10 +101,10 @@ export function WorkstationPinPage() {
   }
   async function loadQueries(autoStart=false) {
     const state=current.current;
-    const data = await fence.current.run(signal => apiRequest<{ queries: Query[];defaults?:QueryDefaults }>(base + "/queries", { signal, credentials: "same-origin" }, null, () => false));
+    const data = await fence.current.run(signal => apiRequest<{ queries: Query[];defaults?:QueryDefaults;workstationId?:number }>(base + "/queries", { signal, credentials: "same-origin" }, null, () => false));
     if(!state?.user||current.current?.sessionId!==state.sessionId)return;
     setQueries(data.queries);
-    const pref=data.defaults??noDefaults;setDefaults(pref);
+    const pref=data.defaults??noDefaults;setDefaults(pref);applyDeviceFont(data.workstationId,pref.deviceFontSize);
     if(pref.defaultQueryId!==null&&data.queries.some(q=>q.id===pref.defaultQueryId)){
       setPersonalMode(pref.personalQueryId===pref.defaultQueryId?(pref.personalExecutionMode??"MANUAL"):"MANUAL");
       await selectQuery(String(pref.defaultQueryId),autoStart?(pref.defaultExecutionMode??"MANUAL"):"MANUAL");
@@ -238,9 +264,9 @@ export function WorkstationPinPage() {
           <span>個人預設：{queries.find(q=>q.id===defaults.personalQueryId)?.name??"未設定或目前不可使用"}{defaults.personalQueryId!==null?`／${queryExecutionLabels[defaults.personalExecutionMode??"MANUAL"]}`:""}</span>
         </>}
       </div>}
-      {queryId && <div className="workstation-query-toolbar"><QueryFontSizeSelect ariaLabel="一般查詢字體大小" value={queryFontSize} onChange={setQueryFontSize}/></div>}
+      {queryId && <div className="workstation-query-toolbar"><QueryFontSizeSelect ariaLabel="一般查詢字體大小" value={queryFontSize} onChange={changeQueryFont}/></div>}
       {queryId && <form className="workstation-query-form" onSubmit={execute}>{parameters.map(p => <label key={p.name}>{p.label || p.name}<input value={values[p.name] ?? ""} required={p.isRequired} type={p.dataType === "DATE" ? "date" : p.dataType === "NUMBER" ? "number" : "text"} onChange={e => {setAutoIntent(null);setValues(old => ({ ...old, [p.name]: e.target.value }));}} /></label>)}<button disabled={busy||!queryReady} type="submit">{busy ? "查詢中…" : "執行查詢"}</button></form>}
-      {queryId && queryReady && session.sessionId && <QueryHierarchyLauncher key={`${session.sessionId}:${queryId}`} queryId={Number(queryId)} values={values} accessToken={null} pinSession={{sessionId:session.sessionId,csrfToken:session.csrfToken}} fontSize={queryFontSize} onFontSizeChange={setQueryFontSize} disabled={busy} autoOpen={canAuto&&autoIntent?.mode==="HIERARCHY"} onAutoUnavailable={()=>{setAutoIntent(null);setMessage("預設多層分頁查詢目前不可使用，請選擇其他已授權的查詢或手動執行。");}} onLock={()=>void lock()} onStart={()=>{setAutoIntent(null);setResult(null);setMessage("");}}/>}
+      {queryId && queryReady && session.sessionId && <QueryHierarchyLauncher key={`${session.sessionId}:${queryId}`} queryId={Number(queryId)} values={values} accessToken={null} pinSession={{sessionId:session.sessionId,csrfToken:session.csrfToken}} fontSize={queryFontSize} onFontSizeChange={changeQueryFont} disabled={busy} autoOpen={canAuto&&autoIntent?.mode==="HIERARCHY"} onAutoUnavailable={()=>{setAutoIntent(null);setMessage("預設多層分頁查詢目前不可使用，請選擇其他已授權的查詢或手動執行。");}} onLock={()=>void lock()} onStart={()=>{setAutoIntent(null);setResult(null);setMessage("");}}/>}
       {result && <div className="workstation-results"><table><thead><tr>{result.columns.map(c => <th key={c.name}>{c.name}</th>)}</tr></thead><tbody>{result.rows.map((row, i) => <tr key={i}>{result.columns.map(c => <td key={c.name}>{row[c.name] == null ? "" : String(row[c.name])}</td>)}</tr>)}</tbody></table>{result.truncated && <p>結果已截斷，請縮小查詢範圍。</p>}</div>}
     </> : <>
       {session?.csrfToken&&<section className="workstation-roster" aria-label="選擇登入人員"><h2>選擇登入人員</h2><form className="workstation-roster-search" onSubmit={e=>{e.preventDefault();void loadRoster(rosterSearch,1).catch(()=>{});}}><label>搜尋員工<input value={rosterSearch} maxLength={80} onChange={e=>setRosterSearch(e.target.value)}/></label><button className="secondary-button" type="submit" disabled={busy}>搜尋</button></form>{roster&&<><div className="workstation-roster-grid">{roster.users.map(u=><button className="secondary-button" type="button" key={u.username} aria-pressed={username===u.username} disabled={busy} onClick={()=>{setUsername(u.username);setPin("");}}>{u.displayName}</button>)}</div>{!roster.users.length&&<p>沒有可使用 PIN 的授權人員；請確認個人 PIN 及工作站授權。</p>}<nav className="touch-actions" aria-label="員工名單分頁"><button className="secondary-button" disabled={busy||roster.page<=1} onClick={()=>void loadRoster(rosterSearch,roster.page-1).catch(()=>{})}>上一頁</button><span>第 {roster.page} 頁</span><button className="secondary-button" disabled={busy||!roster.hasNext} onClick={()=>void loadRoster(rosterSearch,roster.page+1).catch(()=>{})}>下一頁</button></nav></>}</section>}

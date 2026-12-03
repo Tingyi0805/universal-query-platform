@@ -1,7 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 async function setup(page: Page, hierarchy=false, defaultsEnabled=false) {
   const state = { user: null as { id: number; username: string; displayName: string } | null, sessionId: null as string | null,
-    failLogin: false, locks: 0, logins: 0, executes:0, mode:"PERSONAL_FIRST" as "PERSONAL_FIRST"|"DEVICE_FIRST"|"FIXED", deviceDefault:4 as number|null, personal:{} as Record<string,number|null>, personalExecution:{} as Record<string,string>,deviceExecution:"MANUAL",required:false,expireHierarchy:false,pending: null as (() => void) | null, delay: false, hierarchyRequests:[] as {path:string;csrf:string|null;authorization:string|null}[] };
+    failLogin: false, locks: 0, logins: 0, executes:0, mode:"PERSONAL_FIRST" as "PERSONAL_FIRST"|"DEVICE_FIRST"|"FIXED", deviceDefault:4 as number|null, personal:{} as Record<string,number|null>, personalExecution:{} as Record<string,string>,deviceExecution:"MANUAL",stationId:1,deviceFontSize:"medium",required:false,expireHierarchy:false,pending: null as (() => void) | null, delay: false, hierarchyRequests:[] as {path:string;csrf:string|null;authorization:string|null}[] };
   await page.route("**/api/workstations/current/**", async route => {
     const path = new URL(route.request().url()).pathname.split("/current")[1]!;
     let body: unknown = {};
@@ -21,7 +21,7 @@ async function setup(page: Page, hierarchy=false, defaultsEnabled=false) {
       const personalQueryId=state.personal[state.user?.username??""]??null;
       const available=queries.filter(q=>state.mode!=="FIXED"||q.id===state.deviceDefault);
       const useDevice=state.mode==="FIXED"||(state.mode==="DEVICE_FIRST"?state.deviceDefault!==null:personalQueryId===null);
-      body={queries:available,...(defaultsEnabled?{defaults:{available:true,mode:state.mode,personalQueryId,personalExecutionMode:state.personalExecution[state.user?.username??""]??"MANUAL",defaultExecutionMode:useDevice?state.deviceExecution:state.personalExecution[state.user?.username??""]??"MANUAL",defaultQueryId:state.mode==="FIXED"?state.deviceDefault:state.mode==="DEVICE_FIRST"?state.deviceDefault??personalQueryId:personalQueryId??state.deviceDefault}}:{})};
+      body={queries:available,workstationId:state.stationId,...(defaultsEnabled?{defaults:{available:true,deviceFontSize:state.deviceFontSize,mode:state.mode,personalQueryId,personalExecutionMode:state.personalExecution[state.user?.username??""]??"MANUAL",defaultExecutionMode:useDevice?state.deviceExecution:state.personalExecution[state.user?.username??""]??"MANUAL",defaultQueryId:state.mode==="FIXED"?state.deviceDefault:state.mode==="DEVICE_FIRST"?state.deviceDefault??personalQueryId:personalQueryId??state.deviceDefault}}:{})};
     }
     else if(path==="/queries/default"){
       const input=route.request().postDataJSON();state.personal[state.user!.username]=input.queryId;state.personalExecution[state.user!.username]=input.executionMode??"MANUAL";body={status:"OK",personalQueryId:input.queryId,personalExecutionMode:state.personalExecution[state.user!.username]};
@@ -305,7 +305,7 @@ test("PIN root and PAGE details share fullscreen layout and four font sizes",asy
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
 });
 
-test("PIN normal query and hierarchy share four font sizes without requery and reset on lock",async({page})=>{
+test("PIN normal query and hierarchy share four font sizes without requery and retain on lock",async({page})=>{
  const state=await setup(page,true);await login(page);await query(page);
  const normal=page.getByLabel("一般查詢字體大小",{exact:true});
  const result=page.locator(".workstation-results table");
@@ -336,6 +336,28 @@ test("PIN normal query and hierarchy share four font sizes without requery and r
  await expect(page.getByLabel("PIN",{exact:true})).toBeVisible();
  await expect(result).toHaveCount(0);
  await login(page,"B");await query(page);
- await expect(normal).toHaveValue("medium");
- await expect(result.locator("td").first()).toHaveCSS("font-size","16px");
+ await expect(normal).toHaveValue("large");
+ await expect(result.locator("td").first()).toHaveCSS("font-size","20px");
+});
+
+test("device font default, browser persistence, admin change and station separation",async({page})=>{
+ const state=await setup(page,false,true);state.deviceFontSize="extra-large";
+ await login(page);
+ const font=page.getByLabel("一般查詢字體大小",{exact:true});
+ await expect(font).toHaveValue("extra-large");
+ await font.selectOption("small");
+ await page.getByRole("button",{name:"鎖定／切換使用者"}).click();
+ await expect(page.getByLabel("PIN",{exact:true})).toBeVisible();
+ await page.reload();await login(page,"B");await expect(font).toHaveValue("small");
+ await page.getByRole("button",{name:"鎖定／切換使用者"}).click();
+ state.stationId=2;state.deviceFontSize="large";await login(page);
+ await expect(font).toHaveValue("large");await font.selectOption("medium");
+ await page.getByRole("button",{name:"鎖定／切換使用者"}).click();
+ state.stationId=1;state.deviceFontSize="extra-large";await login(page);
+ await expect(font).toHaveValue("small");
+ await page.getByRole("button",{name:"鎖定／切換使用者"}).click();
+ state.deviceFontSize="large";await login(page);
+ await expect(font).toHaveValue("large");
+ const stored=await page.evaluate(()=>Object.entries(localStorage));
+ expect(stored.every(([key,value])=>/^uqp\.workstation\.font\.\d+$/.test(key)&&Object.keys(JSON.parse(value)).sort().join(",")==="baseline,value")).toBe(true);
 });

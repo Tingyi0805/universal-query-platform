@@ -129,6 +129,7 @@ jobs:
           Copy-Item 'tools\operator\930_Existing_UQP_TestDB_PortalVisibility.sql.txt' "$out\sql\930_Existing_UQP_TestDB_PortalVisibility.sql"
           Copy-Item 'tools\operator\931_Existing_UQP_TestDB_PinQueryDefaults.sql.txt' "$out\sql\931_Existing_UQP_TestDB_PinQueryDefaults.sql"
           Copy-Item 'tools\operator\932_Existing_UQP_TestDB_PinQueryExecution.sql.txt' "$out\sql\932_Existing_UQP_TestDB_PinQueryExecution.sql"
+          Copy-Item 'tools\operator\933_Existing_UQP_TestDB_PinQueryFont.sql.txt' "$out\sql\933_Existing_UQP_TestDB_PinQueryFont.sql"
           Copy-Item 'tools\operator\Update-UQP-PR99-PR100-Test-v2.ps1' "$out\Update-UQP-PR99-PR100-Test-v2.ps1"
           @'
           PR99+PR100 DIRECT test package V2. One GitHub download ZIP, no nested ZIP.
@@ -138,7 +139,7 @@ jobs:
           3. Manually run sql/929_Existing_UQP_TestDB.sql in SSMS on that exact DB.
              If 929 already exists, skip 929.
              Manually run sql/930_Existing_UQP_TestDB_PortalVisibility.sql once on the verified test DB; existing Query visibility defaults to enabled.
-             For PIN query defaults, 931 must already be installed. After the test database backup, manually run sql/932_Existing_UQP_TestDB_PinQueryExecution.sql before the update. Existing 927/929/930/931 do not need to be repeated.
+             For PIN query defaults, 931 and 932 must already be installed. After the test database backup, manually run sql/933_Existing_UQP_TestDB_PinQueryFont.sql before the update. Existing 927/929/930/931/932 do not need to be repeated.
           4. Stop ONLY UQP server on Port 3200 with its existing service mechanism.
              For shared PIN workstation tests only, after the backup and exact target check, manually run sql/927_Existing_UQP_TestDB_WorkstationPin.sql. It verifies the existing 927 catalog and records its migration if needed. No other migration is run.
              PIN Runtime remains disabled until explicit HTTPS origin, external pepper and authorized workstation configuration are set separately. Do not put secrets in the ZIP or enable PIN on a production site.
@@ -156,7 +157,7 @@ jobs:
             'payload\server\node_modules','payload\server\package.json',
             'payload\client\dist\index.html','sql\929_Existing_UQP_TestDB.sql',
             'sql\930_Existing_UQP_TestDB_PortalVisibility.sql','sql\927_Existing_UQP_TestDB_WorkstationPin.sql',
-            'sql\932_Existing_UQP_TestDB_PinQueryExecution.sql','sql\931_Existing_UQP_TestDB_PinQueryDefaults.sql','Update-UQP-PR99-PR100-Test-v2.ps1','BUILD-INFO.json')) {
+            'sql\933_Existing_UQP_TestDB_PinQueryFont.sql','sql\932_Existing_UQP_TestDB_PinQueryExecution.sql','sql\931_Existing_UQP_TestDB_PinQueryDefaults.sql','Update-UQP-PR99-PR100-Test-v2.ps1','BUILD-INFO.json')) {
             if (!(Test-Path (Join-Path $out $f))) { throw "PACKAGE_PATH_MISSING:$f" }
           }
           # Node vendor modules may legitimately ship .zip/.env fixtures. Never
@@ -235,7 +236,7 @@ jobs:
             if ($got -ne ([string]$entry.SHA256).ToLowerInvariant()) { throw "ARTIFACT_SHA256_MISMATCH:$rel" }
           }
           foreach ($rel in @('payload\server\dist\server.js','payload\client\dist\index.html',
-              'Update-UQP-PR99-PR100-Test-v2.ps1','BUILD-INFO.json','sql\932_Existing_UQP_TestDB_PinQueryExecution.sql','sql\931_Existing_UQP_TestDB_PinQueryDefaults.sql','sql\929_Existing_UQP_TestDB.sql','sql\930_Existing_UQP_TestDB_PortalVisibility.sql','sql\927_Existing_UQP_TestDB_WorkstationPin.sql')) {
+              'Update-UQP-PR99-PR100-Test-v2.ps1','BUILD-INFO.json','sql\933_Existing_UQP_TestDB_PinQueryFont.sql','sql\932_Existing_UQP_TestDB_PinQueryExecution.sql','sql\931_Existing_UQP_TestDB_PinQueryDefaults.sql','sql\929_Existing_UQP_TestDB.sql','sql\930_Existing_UQP_TestDB_PortalVisibility.sql','sql\927_Existing_UQP_TestDB_WorkstationPin.sql')) {
             if (!(Test-Path (Join-Path $root $rel))) { throw "ARTIFACT_REQUIRED_PATH_MISSING:$rel" }
           }
           if (@(Get-ChildItem -LiteralPath $root -File -Filter '*.zip').Count -gt 0) {
