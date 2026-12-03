@@ -1,7 +1,7 @@
 import { Router, type Request } from "express";
 import type sql from "mssql";
 import {z} from "zod";
-import {workstationQueryDefaults,emptyQueryDefaults,resolveQueryDefault,assertFixedQueryDefault} from "./workstationQueryDefaults.js";
+import {workstationQueryDefaults,emptyQueryDefaults,resolveQueryDefault,assertFixedQueryDefault,executionModes} from "./workstationQueryDefaults.js";
 import { QueryDeliveryError, type RuntimeIdentity } from "../queryDefinition/queryDelivery.js";
 import { createQueryRuntimeRouter, defaultQueryRuntimeDependencies } from "../queryDefinition/queryRuntime.routes.js";
 import { workstationSessions } from "./workstationSession.repository.js";
@@ -68,11 +68,11 @@ export function createWorkstationQueryRouter(sessions = workstationSessions,
   });
   router.put("/default",async(req,res,next)=>{
     try{
-      const input=z.object({queryId:z.number().int().positive().safe().nullable()}).strict().safeParse(req.body);
+      const input=z.object({queryId:z.number().int().positive().safe().nullable(),executionMode:z.enum(executionModes).default("MANUAL")}).strict().safeParse(req.body);
       if(!input.success){res.status(400).json({error:{code:"VALIDATION_ERROR"}});return;}
       if(!preferences){res.status(503).json({error:{code:"PIN_DEFAULTS_SCHEMA_REQUIRED"}});return;}
       const actor=await readActor(req);
-      const queryId=input.data.queryId;
+      const queryId=input.data.queryId,executionMode=queryId===null?"MANUAL":input.data.executionMode;
       const same=(current:typeof actor)=>current.sessionId===actor.sessionId&&current.userId===actor.userId&&current.generation===actor.generation&&current.credentialVersion===actor.credentialVersion&&current.tokenVersion===actor.tokenVersion&&current.pinVersion===actor.pinVersion;
       const check=async(tx?:sql.Transaction)=>{
         const live=await readActor(req,tx);
@@ -82,9 +82,9 @@ export function createWorkstationQueryRouter(sessions = workstationSessions,
       };
       await check();
       const context=queryId===null?null:await openView(queryId,req);
-      await preferences.savePersonal(actor.userId,queryId,async tx=>{await check(tx);if(context)await context.revalidate(tx);});
+      await preferences.savePersonal(actor.userId,queryId,async tx=>{await check(tx);if(context)await context.revalidate(tx);},executionMode);
       await check();
-      res.json({status:"OK",personalQueryId:queryId});
+      res.json({status:"OK",personalQueryId:queryId,personalExecutionMode:executionMode});
     }catch(error){next(error);}
   });
   // Reuse the existing runtime's metadata, fixed options, QueryDelivery engine,

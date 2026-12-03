@@ -15,3 +15,14 @@ test("fixed device default rejects direct requests for every other root query in
  assert.throws(()=>assertFixedQueryDefault(device,4),/PIN_FIXED_QUERY_REQUIRED/);
  assert.throws(()=>assertFixedQueryDefault({...device,queryId:null},5),/PIN_FIXED_QUERY_REQUIRED/);
 });
+
+test("execution mode follows the selected personal or device preference, never an ineligible root",()=>{
+ const p:QueryDefaults={...prefs,personalExecutionMode:"HIERARCHY",device:{...prefs.device,executionMode:"EXECUTE"}};
+ assert.equal(resolveQueryDefault(p,[4,5]).defaultExecutionMode,"HIERARCHY");
+ assert.equal(resolveQueryDefault(p,[5]).defaultExecutionMode,"EXECUTE");
+ assert.equal(resolveQueryDefault({...p,device:{...p.device,mode:"DEVICE_FIRST"}},[4,5]).defaultExecutionMode,"EXECUTE");
+ assert.equal(resolveQueryDefault({...p,device:{...p.device,mode:"DEVICE_FIRST"}},[4]).defaultExecutionMode,"HIERARCHY");
+ assert.equal(resolveQueryDefault({...p,device:{...p.device,mode:"FIXED"}},[4]).defaultExecutionMode,"MANUAL");
+ assert.equal(resolveQueryDefault(prefs,[4,5]).defaultExecutionMode,"MANUAL");
+ assert.equal(resolveQueryDefault(p,[]).defaultExecutionMode,"MANUAL");
+});

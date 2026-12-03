@@ -1,14 +1,15 @@
 import {useEffect,useRef,useState} from "react";
 import {apiRequest} from "../api/client";
+import {executionModes,queryExecutionLabels,type QueryExecutionMode} from "../security/workstationQueryExecution";
 type Mode="PERSONAL_FIRST"|"DEVICE_FIRST"|"FIXED";
-type Settings={available:boolean;device:{mode:Mode;queryId:number|null;revision:number};queries:{id:number;code:string;name:string}[]};
+type Settings={available:boolean;device:{mode:Mode;queryId:number|null;revision:number;executionMode?:QueryExecutionMode};queries:{id:number;code:string;name:string}[]};
 export function WorkstationQueryDefaultsPanel({id,accessToken}:{id:number;accessToken:string|null}){
- const [data,setData]=useState<Settings|null>(null),[mode,setMode]=useState<Mode>("PERSONAL_FIRST"),[query,setQuery]=useState(""),[busy,setBusy]=useState(false),[message,setMessage]=useState("");
+ const [data,setData]=useState<Settings|null>(null),[mode,setMode]=useState<Mode>("PERSONAL_FIRST"),[query,setQuery]=useState(""),[busy,setBusy]=useState(false),[message,setMessage]=useState(""),[executionMode,setExecutionMode]=useState<QueryExecutionMode>("MANUAL");
  const epoch=useRef(0);const url="/admin/shared-workstations/"+id+"/pin-query-default";
  useEffect(()=>{
   const seq=++epoch.current,controller=new AbortController();setData(null);setBusy(false);setMessage("");
   void apiRequest<Settings>(url,{signal:controller.signal},accessToken).then(next=>{
-   if(seq!==epoch.current)return;setData(next);if(next.available){setMode(next.device.mode);setQuery(next.device.queryId===null?"":String(next.device.queryId));}
+   if(seq!==epoch.current)return;setData(next);if(next.available){setMode(next.device.mode);setQuery(next.device.queryId===null?"":String(next.device.queryId));setExecutionMode(next.device.executionMode??"MANUAL");}
   }).catch(()=>{if(seq===epoch.current)setMessage("無法讀取裝置預設查詢。");});
   return()=>{epoch.current++;controller.abort();};
  },[url,accessToken]);
@@ -17,7 +18,7 @@ export function WorkstationQueryDefaultsPanel({id,accessToken}:{id:number;access
   if(mode==="FIXED"&&!window.confirm("固定查詢後，此工作站將不能切換其他查詢；未授權人員仍無法查詢。確定儲存？"))return;
   const seq=epoch.current;setBusy(true);setMessage("");
   try{
-   const response=await apiRequest<{device:Settings["device"]}>(url,{method:"PUT",body:JSON.stringify({mode,queryId:query?Number(query):null,expectedRevision:data.device.revision})},accessToken);
+   const response=await apiRequest<{device:Settings["device"]}>(url,{method:"PUT",body:JSON.stringify({mode,queryId:query?Number(query):null,executionMode:query?executionMode:"MANUAL",expectedRevision:data.device.revision})},accessToken);
    if(seq===epoch.current){setData(old=>old?{...old,device:response.device}:old);setMessage("已儲存，無須重新配對；下次登入套用。");}
   }catch{if(seq===epoch.current)setMessage("儲存失敗，請重新選擇工作站並確認設定。");}
   finally{if(seq===epoch.current)setBusy(false);}
@@ -25,11 +26,12 @@ export function WorkstationQueryDefaultsPanel({id,accessToken}:{id:number;access
  return <section className="workstation-pin-admin" aria-label="裝置預設查詢">
   <h3>裝置預設查詢</h3>
   {!data?.available?<p>{message||"尚未啟用預設查詢資料庫設定（931），或無設定權限。"}</p>:<>
-   <label htmlFor={`station-default-query-${id}`}>裝置預設查詢</label><select id={`station-default-query-${id}`} value={query} disabled={busy} onChange={e=>setQuery(e.target.value)}><option value="">不設定</option>{data.queries.map(q=><option key={q.id} value={q.id}>{q.name}（{q.code}）</option>)}</select>
+   <label htmlFor={`station-default-query-${id}`}>裝置預設查詢</label><select id={`station-default-query-${id}`} value={query} disabled={busy} onChange={e=>{setQuery(e.target.value);if(!e.target.value)setExecutionMode("MANUAL");}}><option value="">不設定</option>{data.queries.map(q=><option key={q.id} value={q.id}>{q.name}（{q.code}）</option>)}</select>
    <label htmlFor={`station-default-mode-${id}`}>預設優先順序</label><select id={`station-default-mode-${id}`} value={mode} disabled={busy} onChange={e=>setMode(e.target.value as Mode)}>
     <option value="PERSONAL_FIRST">個人優先，無個人預設時使用裝置</option><option value="DEVICE_FIRST">裝置優先，無可用裝置預設時使用個人</option><option value="FIXED">固定裝置查詢，不允許切換</option>
    </select>
-   <p className="field-hint">僅為預選設定；實際仍須通過 PIN 唯讀核准與帳號權限，不會自動執行查詢。</p>
+   <label htmlFor={`station-default-execution-${id}`}>裝置預設執行方式</label><select id={`station-default-execution-${id}`} value={executionMode} disabled={busy||!query} onChange={e=>setExecutionMode(e.target.value as QueryExecutionMode)}>{executionModes.map(value=><option key={value} value={value}>{queryExecutionLabels[value]}</option>)}</select>
+   <p className="field-hint">依上述優先順序選擇查詢及執行方式；登入後仍須通過 PIN 唯讀核准與帳號權限，缺少必要查詢條件時改為手動執行。</p>
    <button type="button" className="primary-button" disabled={busy||(mode==="FIXED"&&!query)} onClick={()=>void save()}>儲存裝置預設</button>
    <p role="status">{message}</p>
   </>}

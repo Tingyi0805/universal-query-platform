@@ -1,7 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 async function setup(page: Page, hierarchy=false, defaultsEnabled=false) {
   const state = { user: null as { id: number; username: string; displayName: string } | null, sessionId: null as string | null,
-    failLogin: false, locks: 0, logins: 0, executes:0, mode:"PERSONAL_FIRST" as "PERSONAL_FIRST"|"DEVICE_FIRST"|"FIXED", deviceDefault:4 as number|null, personal:{} as Record<string,number|null>, pending: null as (() => void) | null, delay: false, hierarchyRequests:[] as {path:string;csrf:string|null;authorization:string|null}[] };
+    failLogin: false, locks: 0, logins: 0, executes:0, mode:"PERSONAL_FIRST" as "PERSONAL_FIRST"|"DEVICE_FIRST"|"FIXED", deviceDefault:4 as number|null, personal:{} as Record<string,number|null>, personalExecution:{} as Record<string,string>,deviceExecution:"MANUAL",required:false,pending: null as (() => void) | null, delay: false, hierarchyRequests:[] as {path:string;csrf:string|null;authorization:string|null}[] };
   await page.route("**/api/workstations/current/**", async route => {
     const path = new URL(route.request().url()).pathname.split("/current")[1]!;
     let body: unknown = {};
@@ -20,12 +20,13 @@ async function setup(page: Page, hierarchy=false, defaultsEnabled=false) {
       const queries=[{id:4,code:"ROOMS",name:"非敏感房間查詢"},...(defaultsEnabled?[{id:5,code:"SECOND",name:"第二查詢"}]:[])];
       const personalQueryId=state.personal[state.user?.username??""]??null;
       const available=queries.filter(q=>state.mode!=="FIXED"||q.id===state.deviceDefault);
-      body={queries:available,...(defaultsEnabled?{defaults:{available:true,mode:state.mode,personalQueryId,defaultQueryId:state.mode==="FIXED"?state.deviceDefault:state.mode==="DEVICE_FIRST"?state.deviceDefault??personalQueryId:personalQueryId??state.deviceDefault}}:{})};
+      const useDevice=state.mode==="FIXED"||(state.mode==="DEVICE_FIRST"?state.deviceDefault!==null:personalQueryId===null);
+      body={queries:available,...(defaultsEnabled?{defaults:{available:true,mode:state.mode,personalQueryId,personalExecutionMode:state.personalExecution[state.user?.username??""]??"MANUAL",defaultExecutionMode:useDevice?state.deviceExecution:state.personalExecution[state.user?.username??""]??"MANUAL",defaultQueryId:state.mode==="FIXED"?state.deviceDefault:state.mode==="DEVICE_FIRST"?state.deviceDefault??personalQueryId:personalQueryId??state.deviceDefault}}:{})};
     }
     else if(path==="/queries/default"){
-      const input=route.request().postDataJSON();state.personal[state.user!.username]=input.queryId;body={status:"OK",personalQueryId:input.queryId};
+      const input=route.request().postDataJSON();state.personal[state.user!.username]=input.queryId;state.personalExecution[state.user!.username]=input.executionMode??"MANUAL";body={status:"OK",personalQueryId:input.queryId,personalExecutionMode:state.personalExecution[state.user!.username]};
     }
-    else if (path === "/queries/4"||path==="/queries/5") body = { parameters: [{ name: "WARD", label: "病區", dataType: "STRING", isRequired: false, optionMode: "NONE" }] };
+    else if (path === "/queries/4"||path==="/queries/5") body = { parameters: [{ name: "WARD", label: "病區", dataType: "STRING", isRequired: state.required, optionMode: "NONE" }] };
     else if (hierarchy && path.startsWith("/queries/4/hierarchy/")) {
       const actor=state.user?.username,child=path.endsWith("/navigate");
       state.hierarchyRequests.push({path,csrf:route.request().headers()["x-workstation-csrf"]??null,authorization:route.request().headers().authorization??null});
@@ -205,4 +206,44 @@ test("device priority and fixed mode apply on next login, without automatic exec
  await expect(select).toHaveValue("4");await expect(select).toBeDisabled();
  await expect(page.getByRole("button",{name:"設為個人預設",exact:true})).toHaveCount(0);
  expect(state.executes).toBe(0);
+});
+
+test("personal auto execute runs once after login and does not carry to the next account",async({page})=>{
+ const state=await setup(page,false,true);
+ await login(page);
+ await page.getByLabel("個人預設執行方式").selectOption("EXECUTE");
+ await page.getByRole("button",{name:"設為個人預設",exact:true}).click();
+ await expect(page.getByRole("status")).toContainText("已儲存個人預設");
+ expect(state.executes).toBe(0);
+ await page.getByRole("button",{name:"鎖定／切換使用者"}).click();
+ await login(page,"A");await expect(page.getByText("A-ROOM-ONLY")).toBeVisible();
+ expect(state.executes).toBe(1);
+ await page.getByRole("button",{name:"鎖定／切換使用者"}).click();
+ await login(page,"B");await expect(page.getByLabel("病區")).toBeVisible();
+ await expect(page.getByText("A-ROOM-ONLY")).toHaveCount(0);expect(state.executes).toBe(1);
+});
+test("device auto execute with missing required parameter waits for explicit submit",async({page})=>{
+ const state=await setup(page,false,true);state.deviceExecution="EXECUTE";state.required=true;
+ await login(page);await expect(page.getByRole("status")).toContainText("請先輸入");
+ await page.getByLabel("病區").fill("WARD");
+ expect(state.executes).toBe(0);
+ await page.getByRole("button",{name:"執行查詢",exact:true}).click();
+ await expect(page.getByText("A-ROOM-ONLY")).toBeVisible();expect(state.executes).toBe(1);
+});
+test("device auto hierarchy starts one authorized context and does not reopen after close",async({page})=>{
+ const state=await setup(page,true,true);state.deviceExecution="HIERARCHY";
+ await login(page);await expect(page.getByText("A-ROOT-ONLY")).toBeVisible();
+ expect(state.hierarchyRequests.filter(r=>r.path.endsWith("/contexts")).length).toBe(1);
+ expect(state.executes).toBe(0);
+ await page.getByRole("button",{name:"關閉並清除查詢"}).click();
+ await expect(page.getByRole("button",{name:"開啟多層分頁查詢"})).toBeVisible();
+ await expect(page.getByText("A-ROOT-ONLY")).toHaveCount(0);
+ expect(state.hierarchyRequests.filter(r=>r.path.endsWith("/contexts")).length).toBe(1);
+});
+
+test("unavailable automatic hierarchy does not fall back to unrequested execution",async({page})=>{
+ const state=await setup(page,false,true);state.deviceExecution="HIERARCHY";
+ await login(page);await expect(page.getByRole("status")).toContainText("預設多層分頁查詢目前不可使用");
+ expect(state.executes).toBe(0);expect(state.hierarchyRequests).toHaveLength(0);
+ await expect(page.getByRole("button",{name:"執行查詢",exact:true})).toBeEnabled();
 });

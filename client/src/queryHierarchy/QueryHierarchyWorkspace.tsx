@@ -85,11 +85,17 @@ export function QueryHierarchyWorkspace({rootQueryId,values,accessToken,onExit,p
  {view.pagination.capped&&<p className="runtime-pagination-note" role="status">已達 Dataset 筆數上限，並非來源全部資料。</p>}<p className="hierarchy-hint">每頁由伺服器取得並重新稽核；欄位搜尋／排序僅限允許原始顯示的欄位。</p></>}
  </section>;
 }
-export function QueryHierarchyLauncher({queryId,values,accessToken,onStart,pinSession,disabled=false,onLock}:{queryId:number;values:Record<string,unknown>;accessToken:string|null;onStart:()=>void;pinSession?:PinContext;disabled?:boolean;onLock?:()=>void}){
+export function QueryHierarchyLauncher({queryId,values,accessToken,onStart,pinSession,disabled=false,onLock,autoOpen=false,onAutoUnavailable}:{queryId:number;values:Record<string,unknown>;accessToken:string|null;onStart:()=>void;pinSession?:PinContext;disabled?:boolean;onLock?:()=>void;autoOpen?:boolean;onAutoUnavailable?:()=>void}){
  const identityKey=pinSession?.sessionId??accessToken;
- const [available,setAvailable]=useState(false),[active,setActive]=useState<{values:Record<string,unknown>;token:string|null;queryId:number}|null>(null);
- useEffect(()=>{setAvailable(false);setActive(null);const c=new AbortController();void apiRequest<{available:boolean}>(hierarchyPath(queryId,pinSession)+"/capabilities",{...pinOptions(pinSession),signal:c.signal},pinSession?null:accessToken,()=>!pinSession&&!c.signal.aborted).then(v=>{if(!c.signal.aborted)setAvailable(v.available===true);}).catch(()=>{});
+ const [available,setAvailable]=useState(false),[capabilityChecked,setCapabilityChecked]=useState(false),autoAttempt=useRef(false),[active,setActive]=useState<{values:Record<string,unknown>;token:string|null;queryId:number}|null>(null);
+ useEffect(()=>{setAvailable(false);setCapabilityChecked(false);autoAttempt.current=false;setActive(null);const c=new AbortController();void apiRequest<{available:boolean}>(hierarchyPath(queryId,pinSession)+"/capabilities",{...pinOptions(pinSession),signal:c.signal},pinSession?null:accessToken,()=>!pinSession&&!c.signal.aborted).then(v=>{if(!c.signal.aborted){setAvailable(v.available===true);setCapabilityChecked(true);}}).catch(()=>{if(!c.signal.aborted)setCapabilityChecked(true);});
   const clear=()=>setActive(null);window.addEventListener("uqp-interactive-clear",clear);window.addEventListener("uqp-hierarchy-close",clear);return()=>{c.abort();window.removeEventListener("uqp-interactive-clear",clear);window.removeEventListener("uqp-hierarchy-close",clear);};
  },[queryId,accessToken,pinSession?.sessionId,pinSession?.csrfToken]);
- return <>{available&&!active&&<div className="hierarchy-launcher"><button className="secondary-button" type="button" disabled={disabled} onClick={()=>{onStart();setActive({values:structuredClone(values),token:identityKey,queryId});}}>開啟多層分頁查詢</button></div>}{active&&active.token===identityKey&&active.queryId===queryId&&<QueryHierarchyWorkspace rootQueryId={queryId} values={active.values} accessToken={accessToken} pinSession={pinSession} onLock={onLock} onExit={()=>setActive(null)}/>}</>;
+ function start(){onStart();setActive({values:structuredClone(values),token:identityKey,queryId});}
+ useEffect(()=>{
+  if(!pinSession||!autoOpen||disabled||!capabilityChecked||autoAttempt.current||document.hidden)return;
+  autoAttempt.current=true;
+  if(available&&!active)start();else if(!available)onAutoUnavailable?.();
+ },[autoOpen,disabled,capabilityChecked,available,active,pinSession?.sessionId]);
+ return <>{available&&!active&&<div className="hierarchy-launcher"><button className="secondary-button" type="button" disabled={disabled} onClick={start}>開啟多層分頁查詢</button></div>}{active&&active.token===identityKey&&active.queryId===queryId&&<QueryHierarchyWorkspace rootQueryId={queryId} values={active.values} accessToken={accessToken} pinSession={pinSession} onLock={onLock} onExit={()=>setActive(null)}/>}</>;
 }

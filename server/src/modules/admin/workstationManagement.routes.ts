@@ -3,7 +3,7 @@ import { z } from "zod";
 import { requirePermission } from "../auth/auth.middleware.js";
 import { withErrorModule } from "../../middleware/safeErrorDiagnostic.js";
 import { workstationManagement } from "./workstationManagement.repository.js";
-import {defaultModes,workstationQueryDefaults} from "../auth/workstationQueryDefaults.js";
+import {defaultModes,executionModes,workstationQueryDefaults} from "../auth/workstationQueryDefaults.js";
 import {
   grantSchema,
   metadataSchema,
@@ -155,7 +155,7 @@ export function createWorkstationManagementRouter(
     res.json(await preferences.adminRead(id.parse(req.params.id),req.authUser!.id));
   });
   route("put","/shared-workstations/:id/pin-query-default",async(req,res)=>{
-    const input=z.object({mode:z.enum(defaultModes),queryId:positiveId.nullable(),expectedRevision:z.number().int().min(0).max(2147483647)}).strict().parse(req.body);
+    const input=z.object({mode:z.enum(defaultModes),queryId:positiveId.nullable(),executionMode:z.enum(executionModes).default("MANUAL"),expectedRevision:z.number().int().min(0).max(2147483647)}).strict().parse(req.body);
     res.json({status:"OK",device:await preferences.adminSave(id.parse(req.params.id),req.authUser!.id,input)});
   });
   route("post", "/shared-workstations/:id/retire", async (req, res) => {

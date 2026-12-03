@@ -41,7 +41,7 @@ async function fixture(run: (f: { state: { active: boolean; phase: string; succe
     }, completeAuditFailure: async () => { state.failures++; },
   },undefined,{...hierarchyRouteDependencies,store:hierarchy.deps.store,service:hierarchy.pinService},{...workstationQueryDefaults,
     read:async()=>structuredClone(state.prefs),readDevice:async()=>structuredClone(state.prefs.device),
-    savePersonal:async(userId,queryId,validate)=>{await validate({} as never);state.prefs.personalQueryId=queryId;state.writes.push(userId);await validate({} as never);}
+    savePersonal:async(userId,queryId,validate,executionMode)=>{await validate({} as never);state.prefs.personalQueryId=queryId;state.prefs.personalExecutionMode=executionMode;state.writes.push(userId);await validate({} as never);}
   }));
   app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     res.status(error instanceof QueryDeliveryError ? error.status : 503).json({ error: { code: "REFUSED" } });
@@ -91,7 +91,10 @@ test("PIN defaults use only verified actor and visible authorized root queries; 
  assert.equal((await f.request("/default","PUT",undefined,{queryId:4,userId:99})).status,400);
  assert.equal((await f.request("/default","PUT",undefined,{queryId:2})).status,403);
  assert.deepEqual(f.state.writes,[]);
- assert.equal((await f.request("/default","PUT",undefined,{queryId:4})).status,200);
+ assert.equal((await f.request("/default","PUT",undefined,{queryId:4,executionMode:"INVALID"})).status,400);
+ assert.equal((await f.request("/default","PUT",undefined,{queryId:4,executionMode:"HIERARCHY"})).status,200);
+ assert.equal((await (await f.request("/")).json()).defaults.defaultExecutionMode,"HIERARCHY");
+ assert.equal(f.state.executes,0);
  assert.deepEqual(f.state.writes,[8]);assert.equal(f.state.prefs.personalQueryId,4);
  assert.equal((await f.request("/default","PUT",undefined,{queryId:null})).status,200);
  assert.equal(f.state.prefs.personalQueryId,null);

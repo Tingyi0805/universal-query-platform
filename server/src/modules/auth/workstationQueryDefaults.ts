@@ -4,10 +4,17 @@ import { QueryDeliveryError } from "../queryDefinition/queryDelivery.js";
 
 export const defaultModes=["PERSONAL_FIRST","DEVICE_FIRST","FIXED"] as const;
 export type DefaultMode=typeof defaultModes[number];
-export type DeviceDefault={mode:DefaultMode;queryId:number|null;revision:number};
-export type QueryDefaults={available:boolean;device:DeviceDefault;personalQueryId:number|null};
-const emptyDevice=():DeviceDefault=>({mode:"PERSONAL_FIRST",queryId:null,revision:0});
-export const emptyQueryDefaults=():QueryDefaults=>({available:false,device:emptyDevice(),personalQueryId:null});
+export const executionModes=["MANUAL","EXECUTE","HIERARCHY"] as const;
+export type ExecutionMode=typeof executionModes[number];
+export type DeviceDefault={mode:DefaultMode;queryId:number|null;revision:number;executionMode?:ExecutionMode};
+export type QueryDefaults={available:boolean;device:DeviceDefault;personalQueryId:number|null;personalExecutionMode?:ExecutionMode};
+const execution=(value:unknown):ExecutionMode=>{
+ if(value===undefined||value===null)return "MANUAL";
+ if(!executionModes.includes(value as ExecutionMode))throw Error("PIN_DEFAULTS_EXECUTION_MODE_INVALID");
+ return value as ExecutionMode;
+};
+const emptyDevice=():DeviceDefault=>({mode:"PERSONAL_FIRST",queryId:null,revision:0,executionMode:"MANUAL"});
+export const emptyQueryDefaults=():QueryDefaults=>({available:false,device:emptyDevice(),personalQueryId:null,personalExecutionMode:"MANUAL"});
 const id=(value:unknown):number|null=>{
  if(value===null||value===undefined)return null;
  const n=Number(value);if(!Number.isSafeInteger(n)||n<=0)throw Error("PIN_DEFAULTS_SCHEMA_INVALID");return n;
@@ -15,8 +22,11 @@ const id=(value:unknown):number|null=>{
 export function resolveQueryDefault(prefs:QueryDefaults,eligibleIds:number[]){
  const allowed=(candidate:number|null)=>candidate!==null&&eligibleIds.includes(candidate)?candidate:null;
  const personal=allowed(prefs.personalQueryId),device=allowed(prefs.device.queryId);
- return {available:prefs.available,mode:prefs.device.mode,personalQueryId:personal,
-  defaultQueryId:prefs.device.mode==="FIXED"?device:prefs.device.mode==="DEVICE_FIRST"?device??personal:personal??device};
+ const fromDevice=prefs.device.mode==="FIXED"||(prefs.device.mode==="DEVICE_FIRST"?device!==null:personal===null);
+ const defaultQueryId=fromDevice?device:personal;
+ const personalExecutionMode=personal===null?"MANUAL":execution(prefs.personalExecutionMode);
+ return {available:prefs.available,mode:prefs.device.mode,personalQueryId:personal,personalExecutionMode,
+  defaultQueryId,defaultExecutionMode:defaultQueryId===null?"MANUAL":fromDevice?execution(prefs.device.executionMode):personalExecutionMode};
 }
 export function assertFixedQueryDefault(device:DeviceDefault,queryId:number){
  if(device.mode==="FIXED"&&device.queryId!==queryId)throw new QueryDeliveryError("PIN_FIXED_QUERY_REQUIRED",403);
@@ -25,26 +35,27 @@ export function createWorkstationQueryDefaults(getPool:typeof getPlatformDbPool=
 async function pool(){const p=await getPool();if(!p)throw Error("PLATFORM_DB_NOT_CONFIGURED");return p;}
 async function request(tx?:sql.Transaction){return tx?new sql.Request(tx):(await pool()).request();}
 async function ready(tx?:sql.Transaction){
- const row=(await (await request(tx)).query("SELECT OBJECT_ID(N'uqp.UserPinQueryDefault',N'U') AS Personal,OBJECT_ID(N'uqp.WorkstationPinQueryDefault',N'U') AS Device")).recordset[0];
+ const row=(await (await request(tx)).query("SELECT OBJECT_ID(N'uqp.UserPinQueryDefault',N'U') AS Personal,OBJECT_ID(N'uqp.WorkstationPinQueryDefault',N'U') AS Device,COL_LENGTH(N'uqp.UserPinQueryDefault',N'ExecutionMode') AS PersonalExecution,COL_LENGTH(N'uqp.WorkstationPinQueryDefault',N'ExecutionMode') AS DeviceExecution")).recordset[0];
  if(!row)throw Error("PIN_DEFAULTS_SCHEMA_INVALID");
  if(Boolean(row.Personal)!==Boolean(row.Device))throw Error("PIN_DEFAULTS_SCHEMA_INVALID");
+ if(row.Personal&&(Number(row.PersonalExecution)!==32||Number(row.DeviceExecution)!==32))throw Error("PIN_DEFAULTS_EXECUTION_SCHEMA_REQUIRED");
  return Boolean(row.Personal);
 }
 function deviceRow(row:any):DeviceDefault{
  if(!row)return emptyDevice();
  if(!defaultModes.includes(row.PreferenceMode)||!Number.isSafeInteger(Number(row.Revision))||Number(row.Revision)<1)throw Error("PIN_DEFAULTS_SCHEMA_INVALID");
- return {mode:row.PreferenceMode,queryId:id(row.QueryDefinitionId),revision:Number(row.Revision)};
+ return {mode:row.PreferenceMode,queryId:id(row.QueryDefinitionId),revision:Number(row.Revision),executionMode:execution(row.ExecutionMode)};
 }
 async function readDevice(workstationId:number,tx?:sql.Transaction):Promise<DeviceDefault>{
  if(!await ready(tx))return emptyDevice();
  return deviceRow((await (await request(tx)).input("station",sql.BigInt,workstationId).query(
-  "SELECT CASE WHEN q.IsPublished=1 AND q.IsActive=1 AND q.IsArchived=0 AND q.ShowInPortal=1 THEN d.QueryDefinitionId ELSE NULL END AS QueryDefinitionId,d.PreferenceMode,d.Revision FROM uqp.WorkstationPinQueryDefault d LEFT JOIN uqp.QueryDefinition q ON q.Id=d.QueryDefinitionId WHERE d.WorkstationId=@station")).recordset[0]);
+  "SELECT CASE WHEN q.IsPublished=1 AND q.IsActive=1 AND q.IsArchived=0 AND q.ShowInPortal=1 THEN d.QueryDefinitionId ELSE NULL END AS QueryDefinitionId,d.PreferenceMode,d.Revision,d.ExecutionMode FROM uqp.WorkstationPinQueryDefault d LEFT JOIN uqp.QueryDefinition q ON q.Id=d.QueryDefinitionId WHERE d.WorkstationId=@station")).recordset[0]);
 }
 async function read(workstationId:number,userId:number,tx?:sql.Transaction):Promise<QueryDefaults>{
  if(!await ready(tx))return emptyQueryDefaults();
  const rows=(await (await request(tx)).input("station",sql.BigInt,workstationId).input("user",sql.BigInt,userId).query(
-  "SELECT QueryDefinitionId,PreferenceMode,Revision FROM uqp.WorkstationPinQueryDefault WHERE WorkstationId=@station; SELECT QueryDefinitionId FROM uqp.UserPinQueryDefault WHERE UserId=@user;")).recordsets as unknown as any[][];
- return {available:true,device:deviceRow(rows[0]?.[0]),personalQueryId:id(rows[1]?.[0]?.QueryDefinitionId)};
+  "SELECT QueryDefinitionId,PreferenceMode,Revision,ExecutionMode FROM uqp.WorkstationPinQueryDefault WHERE WorkstationId=@station; SELECT QueryDefinitionId,ExecutionMode FROM uqp.UserPinQueryDefault WHERE UserId=@user;")).recordsets as unknown as any[][];
+ return {available:true,device:deviceRow(rows[0]?.[0]),personalQueryId:id(rows[1]?.[0]?.QueryDefinitionId),personalExecutionMode:execution(rows[1]?.[0]?.ExecutionMode)};
 }
 async function transaction<T>(work:(tx:sql.Transaction)=>Promise<T>):Promise<T>{
  const tx=new sql.Transaction(await pool());await tx.begin(sql.ISOLATION_LEVEL.SERIALIZABLE);
@@ -52,15 +63,15 @@ async function transaction<T>(work:(tx:sql.Transaction)=>Promise<T>):Promise<T>{
  catch(error){await tx.rollback().catch(()=>{});throw error;}
 }
 async function requireSchema(tx:sql.Transaction){if(!await ready(tx))throw Error("PIN_DEFAULTS_SCHEMA_REQUIRED");}
-async function savePersonal(userId:number,queryId:number|null,validate:(tx:sql.Transaction)=>Promise<void>){
+async function savePersonal(userId:number,queryId:number|null,validate:(tx:sql.Transaction)=>Promise<void>,executionMode:ExecutionMode="MANUAL"){
  return transaction(async tx=>{
   await requireSchema(tx);await validate(tx);
-  const req=(await request(tx)).input("user",sql.BigInt,userId).input("query",sql.BigInt,queryId);
+  const req=(await request(tx)).input("user",sql.BigInt,userId).input("query",sql.BigInt,queryId).input("execution",sql.NVarChar(16),queryId===null?"MANUAL":execution(executionMode));
   await req.query(`
    IF @query IS NULL DELETE FROM uqp.UserPinQueryDefault WHERE UserId=@user;
    ELSE IF EXISTS(SELECT 1 FROM uqp.UserPinQueryDefault WITH(UPDLOCK,HOLDLOCK) WHERE UserId=@user)
-     UPDATE uqp.UserPinQueryDefault SET QueryDefinitionId=@query,UpdatedAtUtc=SYSUTCDATETIME() WHERE UserId=@user;
-   ELSE INSERT INTO uqp.UserPinQueryDefault(UserId,QueryDefinitionId) VALUES(@user,@query);`);
+     UPDATE uqp.UserPinQueryDefault SET QueryDefinitionId=@query,ExecutionMode=@execution,UpdatedAtUtc=SYSUTCDATETIME() WHERE UserId=@user;
+   ELSE INSERT INTO uqp.UserPinQueryDefault(UserId,QueryDefinitionId,ExecutionMode) VALUES(@user,@query,@execution);`);
   await validate(tx);
  });
 }
@@ -82,7 +93,7 @@ async function adminRead(workstationId:number,actor:number){
  const queries=(sets[1]??[]).map(q=>({id:id(q.Id)!,code:String(q.Code),name:String(q.Name)}));
  return {available:true,device:await readDevice(workstationId),queries};
 }
-async function adminSave(workstationId:number,actor:number,input:{mode:DefaultMode;queryId:number|null;expectedRevision:number}){
+async function adminSave(workstationId:number,actor:number,input:{mode:DefaultMode;queryId:number|null;expectedRevision:number;executionMode?:ExecutionMode}){
  return transaction(async tx=>{
   await requireSchema(tx);
   await (await request(tx)).query(`DECLARE @lock INT;
@@ -100,16 +111,16 @@ async function adminSave(workstationId:number,actor:number,input:{mode:DefaultMo
     "SELECT Id FROM uqp.QueryDefinition WITH(HOLDLOCK) WHERE Id=@query AND IsPublished=1 AND IsActive=1 AND IsArchived=0 AND ShowInPortal=1");
    if(q.recordset.length!==1)throw Error("PIN_DEFAULTS_QUERY_INVALID");
   }
-  const next=before.revision+1;
+  const next=before.revision+1,executionMode=input.queryId===null?"MANUAL":execution(input.executionMode);
   await (await request(tx)).input("station",sql.BigInt,workstationId).input("query",sql.BigInt,input.queryId)
-   .input("mode",sql.NVarChar(20),input.mode).input("revision",sql.Int,next).query(`
+   .input("mode",sql.NVarChar(20),input.mode).input("revision",sql.Int,next).input("execution",sql.NVarChar(16),executionMode).query(`
     IF EXISTS(SELECT 1 FROM uqp.WorkstationPinQueryDefault WITH(UPDLOCK,HOLDLOCK) WHERE WorkstationId=@station)
-      UPDATE uqp.WorkstationPinQueryDefault SET QueryDefinitionId=@query,PreferenceMode=@mode,Revision=@revision,UpdatedAtUtc=SYSUTCDATETIME() WHERE WorkstationId=@station;
-    ELSE INSERT INTO uqp.WorkstationPinQueryDefault(WorkstationId,QueryDefinitionId,PreferenceMode,Revision) VALUES(@station,@query,@mode,@revision);`);
-  await (await request(tx)).input("actor",sql.BigInt,actor).input("details",sql.NVarChar(sql.MAX),JSON.stringify({workstationId,...input,revision:next})).query(`
+      UPDATE uqp.WorkstationPinQueryDefault SET QueryDefinitionId=@query,PreferenceMode=@mode,Revision=@revision,ExecutionMode=@execution,UpdatedAtUtc=SYSUTCDATETIME() WHERE WorkstationId=@station;
+    ELSE INSERT INTO uqp.WorkstationPinQueryDefault(WorkstationId,QueryDefinitionId,PreferenceMode,Revision,ExecutionMode) VALUES(@station,@query,@mode,@revision,@execution);`);
+  await (await request(tx)).input("actor",sql.BigInt,actor).input("details",sql.NVarChar(sql.MAX),JSON.stringify({workstationId,...input,executionMode,revision:next})).query(`
    INSERT INTO uqp.AuditLog(EventType,EventCategory,IsImportant,UserId,Status,ParametersJson,CompletedAtUtc)
    VALUES(N'WORKSTATION_QUERY_DEFAULT_UPDATED',N'SECURITY',1,@actor,N'SUCCESS',@details,SYSUTCDATETIME());`);
-  return {mode:input.mode,queryId:input.queryId,revision:next};
+  return {mode:input.mode,queryId:input.queryId,revision:next,executionMode};
  });
 }
 return {read,readDevice,savePersonal,adminRead,adminSave};
