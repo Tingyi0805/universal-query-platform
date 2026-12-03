@@ -25,10 +25,10 @@ export function WorkstationQueryDefaultsPanel({id,accessToken}:{id:number;access
  return <section className="workstation-pin-admin" aria-label="裝置預設查詢">
   <h3>裝置預設查詢</h3>
   {!data?.available?<p>{message||"尚未啟用預設查詢資料庫設定（931），或無設定權限。"}</p>:<>
-   <label>裝置預設查詢<select value={query} disabled={busy} onChange={e=>setQuery(e.target.value)}><option value="">不設定</option>{data.queries.map(q=><option key={q.id} value={q.id}>{q.name}（{q.code}）</option>)}</select></label>
-   <label>預設優先順序<select value={mode} disabled={busy} onChange={e=>setMode(e.target.value as Mode)}>
+   <label htmlFor={`station-default-query-${id}`}>裝置預設查詢</label><select id={`station-default-query-${id}`} value={query} disabled={busy} onChange={e=>setQuery(e.target.value)}><option value="">不設定</option>{data.queries.map(q=><option key={q.id} value={q.id}>{q.name}（{q.code}）</option>)}</select>
+   <label htmlFor={`station-default-mode-${id}`}>預設優先順序</label><select id={`station-default-mode-${id}`} value={mode} disabled={busy} onChange={e=>setMode(e.target.value as Mode)}>
     <option value="PERSONAL_FIRST">個人優先，無個人預設時使用裝置</option><option value="DEVICE_FIRST">裝置優先，無可用裝置預設時使用個人</option><option value="FIXED">固定裝置查詢，不允許切換</option>
-   </select></label>
+   </select>
    <p className="field-hint">僅為預選設定；實際仍須通過 PIN 唯讀核准與帳號權限，不會自動執行查詢。</p>
    <button type="button" className="primary-button" disabled={busy||(mode==="FIXED"&&!query)} onClick={()=>void save()}>儲存裝置預設</button>
    <p role="status">{message}</p>
