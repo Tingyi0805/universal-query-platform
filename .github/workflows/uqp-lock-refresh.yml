@@ -1,0 +1,57 @@
+name: UQP targeted dependency lock refresh (temporary)
+on:
+  pull_request:
+    branches: [feature/native-chart-authorized-designer-playback-issue89-20261109]
+    paths: ['.github/workflows/uqp-lock-refresh.yml']
+permissions:
+  contents: read
+jobs:
+  refresh:
+    if: github.event.pull_request.number == 101
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.1
+      - run: npm install --global npm@12.2.1
+      - name: Resolve only the affected server dependency lines
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          const s=JSON.parse(fs.readFileSync('server/package.json','utf8'));
+          if(s.overrides['readdir-glob@1.1.3'].minimatch!=='11.0.3'||s.overrides['@mapbox/node-pre-gyp@2.0.3'])throw Error('Unexpected baseline');
+          s.overrides['readdir-glob@1.1.3'].minimatch='11.0.10';
+          s.overrides['@mapbox/node-pre-gyp@2.0.3']={tar:'8.0.2'};
+          fs.writeFileSync('server/package.json',JSON.stringify(s,null,2)+'\n');
+          NODE
+          (cd server && npm install --package-lock-only --ignore-scripts --no-audit)
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          const p=JSON.parse(fs.readFileSync('server/package-lock.json','utf8')).packages;
+          for(const [name,expected] of [['minimatch','11.0.10'],['tar','8.0.2']]){
+            const copies=Object.entries(p).filter(([k])=>k.endsWith('/'+name));
+            if(!copies.length||copies.some(([k,v])=>v.version!==expected))throw Error(name+' version mismatch');
+          }
+          NODE
+          git diff --stat
+          git diff -- server/package.json server/package-lock.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uqp-lock-refresh-only
+          path: |
+            server/package.json
+            server/package-lock.json
+          retention-days: 3
+          if-no-files-found: error
+      - name: Verify refreshed dependency audit
+        working-directory: server
+        run: |
+          npm audit --omit=dev --audit-level=low
+          npm audit --audit-level=low
