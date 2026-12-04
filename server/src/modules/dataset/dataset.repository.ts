@@ -9,8 +9,8 @@ import { getPlatformDbPool } from "../../config/database.js";
 import { extractParameterNames } from "../../query/queryCompiler.js";
 import type { DatasetInput, DatasetRecord } from "./dataset.types.js";
 import { snapshotDatasetVersion } from "../version/version.repository.js";
-import {readManagerDesignPreviewApproval,operationalRevisionEvent,type ManagerDesignPreviewSnapshot} from "./datasetManagerDesignPreview.repository.js";
-import {decodeDatasetApprovalRevision} from "./datasetManagementApproval.revision.js";
+import type {ManagerDesignPreviewSnapshot} from "./datasetManagerDesignPreview.repository.js";
+import {decodeDatasetApprovalRevision,operationalRevisionEvent} from "./datasetManagementApproval.revision.js";
 
 async function requirePool() {
   const pool = await getPlatformDbPool();
@@ -99,7 +99,10 @@ export const createDatasetUpdater = (deps = {
   invalidateMetadata: invalidatePatientMetadata,
   listParameters: listDatasetParameters,
   audit: writeAuditEvent,
-  readManagerApproval: readManagerDesignPreviewApproval,
+  // Defer the delivery-dependent approval reader to runtime to avoid an ESM
+  // initialization cycle through queryDelivery -> dataset.service -> repository.
+  readManagerApproval: async (id:number,tx?:sql.Transaction):Promise<ManagerDesignPreviewSnapshot> =>
+    (await import("./datasetManagerDesignPreview.repository.js")).readManagerDesignPreviewApproval(id,tx),
 }) => async (id: number, input: DatasetInput, userId?: number,
   auditContext: { ipAddress?: string | null; userAgent?: string | null } = {}): Promise<void> => {
   const pool = await deps.getPool();

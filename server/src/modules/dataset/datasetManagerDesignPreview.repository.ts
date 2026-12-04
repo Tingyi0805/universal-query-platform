@@ -21,7 +21,6 @@ export type ManagerDesignPreviewSnapshot = Readonly<{
 
 const versionSchema=z.string().regex(/^[0-9a-f]{16}$/);
 const decisionSchema=z.string().regex(/^[1-9][0-9]{0,18}$/);
-export const operationalRevisionEvent="DATASET_OPERATIONAL_REVISION";
 const operationalProofSchema=z.object({
  approvalDecisionId:decisionSchema,approvedDefinitionVersion:versionSchema,previousDefinitionVersion:versionSchema,definitionVersion:versionSchema,
  dataSourceId:z.number().int().positive().safe(),sourceConfigurationVersion:versionSchema,
