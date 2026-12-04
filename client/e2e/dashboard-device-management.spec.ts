@@ -568,7 +568,7 @@ for(const width of [345,360,768])test(`D6-3 settings wrap on a touch viewport ${
   })).toEqual([]);
   const button=panel.getByRole("button",{name:"建立未授權裝置",exact:true});await expect(button).toBeEnabled();await button.focus();await page.keyboard.press("Shift+Tab");await page.keyboard.press("Tab");await expect(button).toBeFocused();await expect(button).toHaveCSS("outline-style","solid");
   await expect(page.getByRole("region",{name:"裝置操作表格"})).toHaveCSS("overflow-x","visible");
-  const disabled=page.locator(".dashboard-designer-page button:disabled").first();await expect(disabled).toHaveCSS("border-top-style","dashed");
+  const disabled=page.locator(".dashboard-designer-page button:disabled").first();await expect(disabled).toBeDisabled();await expect(disabled).toHaveCSS("border-top-style","solid");await expect(disabled).toHaveCSS("opacity","0.55");await expect(disabled).toHaveCSS("cursor","not-allowed");
  }finally{await context.close();}
 });
 

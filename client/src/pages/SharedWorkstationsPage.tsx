@@ -400,6 +400,7 @@ export function SharedWorkstationsPage() {
           <label>
             裝置平台
             <select
+              aria-label="裝置平台"
               value={platform}
               onChange={(e) => setPlatform(e.target.value)}
             >
@@ -411,6 +412,7 @@ export function SharedWorkstationsPage() {
           <label>
             新增工作站用途
             <select
+              aria-label="新增工作站用途"
               value={createPurpose}
               onChange={(e) =>
                 setCreatePurpose(e.target.value as typeof createPurpose)
