@@ -130,3 +130,27 @@ test("PIN hierarchy uses verified device idle duration and renews only after an 
  await assert.rejects(f.pinService.act(1,root.contextId,"pin-A",f.identity,{kind:"BACK"},f.meta),/CONTEXT_NOT_FOUND|CONTEXT_EXPIRED/);
  assert.equal(f.state.successes,2);
 });
+
+test("new hierarchy opens reuse the saved structural contract after compatible reapproval, but old live context fails closed",async()=>{
+ const f=hierarchyFixture();f.state.managerApproved=true;
+ const root:any=await f.service.create(1,"owner",{},f.identity,f.meta);
+ f.state.definition="d2";f.state.queryRevision="q2";
+ await assert.rejects(f.service.act(1,root.contextId,"owner",f.identity,{kind:"PAGE",controls:hierarchyPageSchema.parse({})},f.meta),/AUTHORIZATION_CHANGED/);
+ const renewed:any=await f.service.create(1,"owner",{},f.identity,f.meta);
+ const child:any=await f.service.act(1,renewed.contextId,"owner",f.identity,{kind:"NAVIGATE",edge:"open",rowRef:renewed.rowRefs[0]},f.meta);
+ assert.equal(child.depth,2);
+});
+for(const change of ["source","sql","column","permission"] as const)test(`new hierarchy opens reject changed ${change} contract or authorization`,async()=>{
+ const f=hierarchyFixture();await f.service.create(1,"owner",{},f.identity,f.meta);
+ if(change==="source")f.state.configuration="s2";
+ if(change==="sql")f.state.sqlSuffix=" WHERE ID > 1";
+ if(change==="column")f.state.hidden=true;
+ if(change==="permission")f.state.denied=1;
+ await assert.rejects(f.service.create(1,"owner",{},f.identity,f.meta));
+ assert.equal(f.state.successes,1);
+});
+test("compatible root renewal does not accept an altered child parameter contract",async()=>{
+ const f=hierarchyFixture();await f.service.create(1,"owner",{},f.identity,f.meta);f.state.parameterType="STRING";
+ const next:any=await f.service.create(1,"owner",{},f.identity,f.meta);
+ await assert.rejects(f.service.act(1,next.contextId,"owner",f.identity,{kind:"NAVIGATE",edge:"open",rowRef:next.rowRefs[0]},f.meta),/AUTHORIZATION_CHANGED/);
+});

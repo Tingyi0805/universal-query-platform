@@ -36,8 +36,17 @@ export function createQueryHierarchyService(deps=hierarchyServiceDependencies,mo
    if(!clear.has(field))throw new QueryDeliveryError("HIERARCHY_MASKED_OR_HIDDEN_KEY",403);
   const parameters=runtimeParameterDefinitions(c.dataset.sqlText,await deps.parameters(c.query.datasetId,tx));
   const revision=await deps.revision(node.queryId,tx);
-  return {c,columns,parameters,binding:hash([node.queryId,c.query.datasetId,revision,parameters,"receipt" in c?c.receipt:c.snapshot,c.reports]),evidence:hash([c.fingerprint,revision,parameters])};
+  const exactBinding=hash([node.queryId,c.query.datasetId,revision,parameters,"receipt" in c?c.receipt:c.snapshot,c.reports]);
+  // A saved graph describes the structural contract, not a particular approval
+  // receipt. Fresh opens still require live authorization and current approval.
+  // Source revision, exact SQL, parameter/column contracts and protection mode
+  // remain bound. In-flight contexts always bind the exact live evidence.
+  const sourceRevision=revision.slice(revision.lastIndexOf(":")+1);
+  const protection="receipt" in c?["manager",c.receipt.approval.columns,c.receipt.pinReadOnlyApproved===true]:["policy",c.snapshot.policy.rules];
+  const binding=hash(["HIERARCHY_STRUCTURAL_BINDING_V1",node.queryId,c.query.datasetId,c.dataset.dataSourceId,sourceRevision,c.dataset.sqlText,parameters,c.reports,columns,protection]);
+  return {c,columns,parameters,binding,exactBinding,evidence:hash([c.fingerprint,revision,parameters,exactBinding])};
  }
+ function matchesBinding(saved:string|undefined,state:Awaited<ReturnType<typeof inspect>>){return saved===state.binding||saved===state.exactBinding;}
  async function inspectGraph(root:number,input:unknown,identity:HierarchyIdentity,tx?:sql.Transaction){
   const graph=parseHierarchyGraph(input);if(graph.nodes.find(n=>n.id===graph.root)!.queryId!==root)throw new QueryDeliveryError("HIERARCHY_ROOT_MISMATCH",400);
   const states=new Map<string,Awaited<ReturnType<typeof inspect>>>();
@@ -56,7 +65,7 @@ export function createQueryHierarchyService(deps=hierarchyServiceDependencies,mo
   if(!saved||saved.revision!==c.savedRevision||hash(saved.graph)!==hash(c.graph))throw new QueryDeliveryError("HIERARCHY_CONFIGURATION_CHANGED");
   const states=new Map<string,Awaited<ReturnType<typeof inspect>>>();
   for(const f of c.stack){const n=c.graph.nodes.find(n=>n.id===f.node)!;const state=await inspect(n,c.graph,identity,tx);
-   if(c.bindings[n.id]!==state.binding||c.evidence.get(n.id)!==state.evidence)throw new QueryDeliveryError("HIERARCHY_AUTHORIZATION_CHANGED",403);states.set(n.id,state);}
+   if(!matchesBinding(c.bindings[n.id],state)||c.evidence.get(n.id)!==state.evidence)throw new QueryDeliveryError("HIERARCHY_AUTHORIZATION_CHANGED",403);states.set(n.id,state);}
   return states;
  }
  async function deliver(id:string,c:Context,stack:Frame[],identity:HierarchyIdentity,meta:Meta){
@@ -64,7 +73,7 @@ export function createQueryHierarchyService(deps=hierarchyServiceDependencies,mo
   try{
    const checked=await check(id,c,identity);const frame=stack.at(-1)!,node=c.graph.nodes.find(n=>n.id===frame.node)!;
    const state=await inspect(node,c.graph,identity);
-   if(c.bindings[node.id]!==state.binding||c.evidence.has(node.id)&&c.evidence.get(node.id)!==state.evidence)throw new QueryDeliveryError("HIERARCHY_AUTHORIZATION_CHANGED",403);
+   if(!matchesBinding(c.bindings[node.id],state)||c.evidence.has(node.id)&&c.evidence.get(node.id)!==state.evidence)throw new QueryDeliveryError("HIERARCHY_AUTHORIZATION_CHANGED",403);
    if(stack.length>1){const edge=c.graph.edges.find(e=>e.from===stack.at(-2)!.node&&e.to===node.id);
     if(!edge||state.parameters.some(p=>!Object.hasOwn(frame.values,p.name))||Object.keys(frame.values).some(k=>!state.parameters.some(p=>p.name===k)))throw new QueryDeliveryError("HIERARCHY_PARAMETER_MAPPING_INVALID",400);}
    c.evidence.set(node.id,state.evidence);
@@ -86,7 +95,7 @@ export function createQueryHierarchyService(deps=hierarchyServiceDependencies,mo
    if(bytes>2000000||[...contexts.values()].reduce((n,v)=>n+v.bytes,bytes)>20000000)throw new QueryDeliveryError("HIERARCHY_CAPACITY",503);
    const final=async(tx?:sql.Transaction)=>{
     await check(id,c,identity,tx);const now=await inspect(node,c.graph,identity,tx);
-    if(now.binding!==c.bindings[node.id]||now.evidence!==state.evidence)throw new QueryDeliveryError("HIERARCHY_AUTHORIZATION_CHANGED",403);
+    if(!matchesBinding(c.bindings[node.id],now)||now.evidence!==state.evidence)throw new QueryDeliveryError("HIERARCHY_AUTHORIZATION_CHANGED",403);
     await state.c.revalidate(tx);
    };
    await deps.finalizeDeliveryAudit(audit,{rowCount:result.rows.length,durationMs:deps.now()-started},final);await final();
@@ -105,7 +114,7 @@ export function createQueryHierarchyService(deps=hierarchyServiceDependencies,mo
   const saved=await deps.store.read(root);if(!saved)throw new QueryDeliveryError("HIERARCHY_NOT_CONFIGURED",404);
   const g=parseHierarchyGraph(saved.graph);if(g.nodes.find(n=>n.id===g.root)!.queryId!==root)throw new QueryDeliveryError("HIERARCHY_ROOT_MISMATCH",400);
   const state=await inspect(g.nodes.find(n=>n.id===g.root)!,g,identity);
-  if(saved.bindings[g.root]!==state.binding)throw new QueryDeliveryError("HIERARCHY_SAVED_BINDING_STALE");
+  if(!matchesBinding(saved.bindings[g.root],state))throw new QueryDeliveryError("HIERARCHY_SAVED_BINDING_STALE");
   if(Object.keys(values).some(k=>!state.parameters.some(p=>p.name===k)))throw new QueryDeliveryError("HIERARCHY_PARAMETERS_INVALID",400);
   if(contexts.size>=100)throw new QueryDeliveryError("HIERARCHY_CAPACITY",503);
   const id=opaque(),c:Context={root,owner,savedRevision:saved.revision,graph:g,expires:deps.now()+contextLifetime(actor),stack:[],rows:new Map(),bindings:saved.bindings,evidence:new Map([[g.root,state.evidence]]),busy:true,bytes:0};
