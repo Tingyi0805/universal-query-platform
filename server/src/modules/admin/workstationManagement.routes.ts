@@ -3,6 +3,7 @@ import { z } from "zod";
 import { requirePermission } from "../auth/auth.middleware.js";
 import { withErrorModule } from "../../middleware/safeErrorDiagnostic.js";
 import { workstationManagement } from "./workstationManagement.repository.js";
+import {deviceRefreshSchema} from "../auth/workstationRefreshPolicy.js";
 import {devicePagePolicySchema} from "../auth/workstationPagePolicy.js";
 import {defaultModes,executionModes,fontSizes,workstationQueryDefaults} from "../auth/workstationQueryDefaults.js";
 import {
@@ -156,7 +157,7 @@ export function createWorkstationManagementRouter(
     res.json(await preferences.adminRead(id.parse(req.params.id),req.authUser!.id));
   });
   route("put","/shared-workstations/:id/pin-query-default",async(req,res)=>{
-    const input=z.object({mode:z.enum(defaultModes),queryId:positiveId.nullable(),executionMode:z.enum(executionModes).default("MANUAL"),fontSize:z.enum(fontSizes).optional(),idleSeconds:z.number().int().min(60).max(900).nullable().optional(),pagePolicy:devicePagePolicySchema.optional(),expectedRevision:z.number().int().min(0).max(2147483647)}).strict().parse(req.body);
+    const input=z.object({mode:z.enum(defaultModes),queryId:positiveId.nullable(),executionMode:z.enum(executionModes).default("MANUAL"),fontSize:z.enum(fontSizes).optional(),idleSeconds:z.number().int().min(60).max(900).nullable().optional(),pagePolicy:devicePagePolicySchema.optional(),refreshPolicy:deviceRefreshSchema.optional(),expectedRevision:z.number().int().min(0).max(2147483647)}).strict().parse(req.body);
     res.json({status:"OK",device:await preferences.adminSave(id.parse(req.params.id),req.authUser!.id,input)});
   });
   route("post", "/shared-workstations/:id/retire", async (req, res) => {

@@ -1,6 +1,7 @@
 import { Router, type Request } from "express";
 import type sql from "mssql";
 import {z} from "zod";
+import {refreshSecondsSchema} from "./workstationRefreshPolicy.js";
 import {workstationQueryDefaults,emptyQueryDefaults,resolveQueryDefault,assertFixedQueryDefault,executionModes} from "./workstationQueryDefaults.js";
 import { QueryDeliveryError, type RuntimeIdentity } from "../queryDefinition/queryDelivery.js";
 import { createQueryRuntimeRouter, defaultQueryRuntimeDependencies } from "../queryDefinition/queryRuntime.routes.js";
@@ -88,6 +89,20 @@ export function createWorkstationQueryRouter(sessions = workstationSessions,
       res.json({status:"OK",personalQueryId:queryId,personalExecutionMode:executionMode});
     }catch(error){next(error);}
   });
+  router.put("/refresh",async(req,res,next)=>{
+    try{
+      const parsed=z.object({seconds:refreshSecondsSchema.nullable()}).strict().safeParse(req.body);
+      if(!parsed.success){res.status(400).json({error:{code:"VALIDATION_ERROR"}});return;}
+      if(!preferences){res.status(503).json({error:{code:"PIN_DEFAULTS_SCHEMA_REQUIRED"}});return;}
+      const actor=await readActor(req);
+      const check=async(tx?:sql.Transaction)=>{
+        const live=await readActor(req,tx);
+        if(live.sessionId!==actor.sessionId||live.workstationId!==actor.workstationId||live.userId!==actor.userId||live.generation!==actor.generation||live.tokenVersion!==actor.tokenVersion||live.pinVersion!==actor.pinVersion||live.credentialVersion!==actor.credentialVersion)throw new QueryDeliveryError("PIN_SESSION_INVALID",401);
+      };
+      const refresh=await preferences.saveRefresh(actor.workstationId,actor.userId,parsed.data.seconds,check);
+      await check();res.json({refresh});
+    }catch(error){next(error);}
+  });
   // Reuse the existing runtime's metadata, fixed options, QueryDelivery engine,
   // serialization and final Audit coordinator. PIN cannot reach favorites,
   // exports, Dataset management, drill-down contexts or any JWT-only endpoint.
@@ -95,7 +110,7 @@ export function createWorkstationQueryRouter(sessions = workstationSessions,
     if (!((req.method === "GET" && /^\/\d+(?:\/parameters\/[A-Z][A-Z0-9_]*\/options)?\/?$/.test(req.path))
       || (req.method === "POST" && /^\/\d+\/execute\/?$/.test(req.path))
       || (req.method === "GET" && /^\/\d+\/hierarchy\/capabilities\/?$/.test(req.path))
-      || (req.method === "POST" && /^\/\d+\/hierarchy\/contexts(?:\/[A-Za-z0-9_-]{43}\/(?:page|navigate|back))?\/?$/.test(req.path))
+      || (req.method === "POST" && /^\/\d+\/hierarchy\/contexts(?:\/[A-Za-z0-9_-]{43}\/(?:page|navigate|back|refresh))?\/?$/.test(req.path))
       || (req.method === "DELETE" && /^\/\d+\/hierarchy\/contexts\/[A-Za-z0-9_-]{43}\/?$/.test(req.path)))) {
       res.status(403).json({ error: { code: "PIN_ASSURANCE_REQUIRED" } }); return;
     }

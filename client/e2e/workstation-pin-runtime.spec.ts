@@ -1,7 +1,8 @@
 import { test, expect, type Page } from "@playwright/test";
 async function setup(page: Page, hierarchy=false, defaultsEnabled=false) {
   const state = { user: null as { id: number; username: string; displayName: string } | null, sessionId: null as string | null,
-    failLogin: false, locks: 0, logins: 0, executes:0, mode:"PERSONAL_FIRST" as "PERSONAL_FIRST"|"DEVICE_FIRST"|"FIXED", deviceDefault:4 as number|null, personal:{} as Record<string,number|null>, personalExecution:{} as Record<string,string>,deviceExecution:"MANUAL",stationId:1,deviceFontSize:"medium",devicePagePolicy:{mode:"INHERIT",pageSize:null} as {mode:string;pageSize:number|null},resultCount:1,idleSeconds:180,required:false,expireHierarchy:false,pending: null as (() => void) | null, delay: false, hierarchyRequests:[] as {path:string;csrf:string|null;authorization:string|null}[] };
+    failLogin: false, locks: 0, logins: 0, executes:0, mode:"PERSONAL_FIRST" as "PERSONAL_FIRST"|"DEVICE_FIRST"|"FIXED", deviceDefault:4 as number|null, personal:{} as Record<string,number|null>, personalExecution:{} as Record<string,string>,deviceExecution:"MANUAL",stationId:1,deviceFontSize:"medium",devicePagePolicy:{mode:"INHERIT",pageSize:null} as {mode:string;pageSize:number|null},resultCount:1,deviceRefresh:{mode:"PERSONAL_FIRST",seconds:null} as {mode:string;seconds:number|null},personalRefresh:{} as Record<string,number|null>,idleSeconds:180,required:false,expireHierarchy:false,pending: null as (() => void) | null, delay: false, hierarchyRequests:[] as {path:string;csrf:string|null;authorization:string|null}[] };
+  const refresh=()=>{const personal=state.personalRefresh[state.user?.username??""]??null,device=state.deviceRefresh;return {personal,device,fixed:device.mode==="FIXED",seconds:device.mode==="FIXED"?device.seconds:device.mode==="DEVICE_FIRST"?device.seconds??personal??0:personal??device.seconds??0};};
   await page.route("**/api/workstations/current/**", async route => {
     const path = new URL(route.request().url()).pathname.split("/current")[1]!;
     let body: unknown = {};
@@ -21,14 +22,15 @@ async function setup(page: Page, hierarchy=false, defaultsEnabled=false) {
       const personalQueryId=state.personal[state.user?.username??""]??null;
       const available=queries.filter(q=>state.mode!=="FIXED"||q.id===state.deviceDefault);
       const useDevice=state.mode==="FIXED"||(state.mode==="DEVICE_FIRST"?state.deviceDefault!==null:personalQueryId===null);
-      body={queries:available,workstationId:state.stationId,...(defaultsEnabled?{defaults:{available:true,deviceFontSize:state.deviceFontSize,devicePagePolicy:state.devicePagePolicy,mode:state.mode,personalQueryId,personalExecutionMode:state.personalExecution[state.user?.username??""]??"MANUAL",defaultExecutionMode:useDevice?state.deviceExecution:state.personalExecution[state.user?.username??""]??"MANUAL",defaultQueryId:state.mode==="FIXED"?state.deviceDefault:state.mode==="DEVICE_FIRST"?state.deviceDefault??personalQueryId:personalQueryId??state.deviceDefault}}:{})};
+      body={queries:available,workstationId:state.stationId,...(defaultsEnabled?{defaults:{available:true,deviceFontSize:state.deviceFontSize,devicePagePolicy:state.devicePagePolicy,refresh:refresh(),mode:state.mode,personalQueryId,personalExecutionMode:state.personalExecution[state.user?.username??""]??"MANUAL",defaultExecutionMode:useDevice?state.deviceExecution:state.personalExecution[state.user?.username??""]??"MANUAL",defaultQueryId:state.mode==="FIXED"?state.deviceDefault:state.mode==="DEVICE_FIRST"?state.deviceDefault??personalQueryId:personalQueryId??state.deviceDefault}}:{})};
     }
+    else if(path==="/queries/refresh"){state.personalRefresh[state.user!.username]=route.request().postDataJSON().seconds;body={refresh:refresh()};}
     else if(path==="/queries/default"){
       const input=route.request().postDataJSON();state.personal[state.user!.username]=input.queryId;state.personalExecution[state.user!.username]=input.executionMode??"MANUAL";body={status:"OK",personalQueryId:input.queryId,personalExecutionMode:state.personalExecution[state.user!.username]};
     }
     else if (path === "/queries/4"||path==="/queries/5") body = { parameters: [{ name: "WARD", label: "病區", dataType: "STRING", isRequired: state.required, optionMode: "NONE" }] };
     else if (hierarchy && path.startsWith("/queries/4/hierarchy/")) {
-      const actor=state.user?.username,child=path.endsWith("/navigate");
+      const actor=state.user?.username,child=path.endsWith("/navigate")||path.endsWith("/refresh")&&state.hierarchyRequests.some(r=>r.path.endsWith("/navigate"));
       state.hierarchyRequests.push({path,csrf:route.request().headers()["x-workstation-csrf"]??null,authorization:route.request().headers().authorization??null});
       if(path.endsWith("/capabilities"))body={available:true};
       else if(route.request().method()==="DELETE")body={status:"OK"};
@@ -407,4 +409,31 @@ test("PIN adjustable device page default permits ordinary and hierarchy changes"
  const layered=page.getByLabel("本層每頁筆數");await expect(layered).toHaveValue("15");await layered.selectOption("5");await expect(layered).toHaveValue("5");
  expect(state.hierarchyRequests.filter(r=>r.path.endsWith("/page"))).toHaveLength(1);
  await page.getByRole("button",{name:"A-ROOT-ONLY",exact:true}).click();await expect(layered).toHaveValue("15");
+});
+
+test("PIN automatic ordinary refresh uses configured interval without extending idle lock",async({page})=>{
+ await page.clock.install();const state=await setup(page,false,true);state.deviceRefresh={mode:"FIXED",seconds:60};
+ await login(page);await query(page);await expect(page.getByText("A-ROOM-ONLY",{exact:true})).toBeVisible();
+ await expect(page.getByLabel("個人刷新頻率")).toBeDisabled();
+ await page.clock.runFor(61000);await expect.poll(()=>state.executes).toBe(2);
+ await expect(page.getByText("A-ROOM-ONLY",{exact:true})).toBeVisible();
+ await page.clock.runFor(125000);await expect(page.getByLabel("PIN",{exact:true})).toBeVisible();
+ const count=state.executes;await page.clock.runFor(120000);expect(state.executes).toBe(count);
+});
+test("PIN user refresh preference persists independently of query and manual refresh reruns result",async({page})=>{
+ const state=await setup(page,false,true);await login(page);await query(page);
+ await expect(page.getByText("A-ROOM-ONLY",{exact:true})).toBeVisible();
+ await page.getByLabel("個人刷新頻率").selectOption("60");await expect.poll(()=>state.personalRefresh.A).toBe(60);
+ await page.getByRole("button",{name:"重新整理",exact:true}).click();await expect.poll(()=>state.executes).toBe(2);
+ await expect(page.getByText("A-ROOM-ONLY",{exact:true})).toBeVisible();
+ await page.getByRole("button",{name:"鎖定／切換使用者"}).click();await login(page,"B");
+ await expect(page.getByLabel("個人刷新頻率")).toHaveValue("inherit");
+});
+test("PIN manual refresh of current hierarchy does not recreate root context",async({page})=>{
+ const state=await setup(page,true,true);await login(page);await query(page);
+ await page.getByRole("button",{name:"開啟多層分頁查詢",exact:true}).click();await page.getByRole("button",{name:"A-ROOT-ONLY",exact:true}).click();
+ await expect(page.getByText("A-DETAIL-ONLY",{exact:true})).toBeVisible();
+ await page.getByRole("button",{name:"重新整理本層",exact:true}).click();await expect(page.getByText("A-DETAIL-ONLY",{exact:true})).toBeVisible();
+ expect(state.hierarchyRequests.filter(r=>r.path.endsWith("/refresh"))).toHaveLength(1);
+ expect(state.hierarchyRequests.filter(r=>r.path.endsWith("/contexts"))).toHaveLength(1);
 });

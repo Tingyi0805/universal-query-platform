@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { createWorkstationQueryRouter } from "./workstationQuery.routes.js";
 import { workstationSessions } from "./workstationSession.repository.js";
 import {workstationQueryDefaults,type QueryDefaults} from "./workstationQueryDefaults.js";
+import {defaultRefresh,resolveRefresh} from "./workstationRefreshPolicy.js";
 import { credentialCookie, sessionCookie } from "./workstationCookies.js";
 import { createQueryDelivery, defaultQueryDeliveryDependencies, QueryDeliveryError } from "../queryDefinition/queryDelivery.js";
 import { defaultQueryRuntimeDependencies } from "../queryDefinition/queryRuntime.routes.js";
@@ -41,6 +42,7 @@ async function fixture(run: (f: { state: { active: boolean; phase: string; succe
     }, completeAuditFailure: async () => { state.failures++; },
   },undefined,{...hierarchyRouteDependencies,store:hierarchy.deps.store,service:hierarchy.pinService},{...workstationQueryDefaults,
     read:async()=>structuredClone(state.prefs),readDevice:async()=>structuredClone(state.prefs.device),
+    saveRefresh:async(_station,user,seconds,validate)=>{await validate({} as never);if(state.prefs.device.refreshPolicy?.mode==="FIXED")throw new QueryDeliveryError("PIN_REFRESH_FIXED",403);assert.equal(user,8);state.prefs.personalRefresh=seconds;await validate({} as never);return resolveRefresh(state.prefs.device.refreshPolicy??defaultRefresh,seconds);},
     savePersonal:async(userId,queryId,validate,executionMode)=>{await validate({} as never);state.prefs.personalQueryId=queryId;state.prefs.personalExecutionMode=executionMode;state.writes.push(userId);await validate({} as never);}
   }));
   app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
@@ -114,4 +116,15 @@ test("PIN device page policy derives from verified workstation and rejects bypas
  const root=await created.json() as any;assert.equal(root.pagination.pageSize,15);assert.equal(root.pageSizeFixed,true);
  const changed=await f.request(`/1/hierarchy/contexts/${root.contextId}/page`,"POST",undefined,{page:1,pageSize:100});
  assert.equal(changed.status,200);assert.equal((await changed.json()).pagination.pageSize,15);
+}));
+
+test("PIN refresh preference is session-owned and fixed device prevents personal override",()=>fixture(async f=>{
+ const initial=await (await f.request("/")).json();assert.equal(initial.defaults.refresh.seconds,0);
+ assert.equal((await f.request("/refresh","PUT","",{seconds:60})).status,401);
+ assert.equal((await f.request("/refresh","PUT",undefined,{seconds:1})).status,400);
+ assert.equal((await f.request("/refresh","PUT",undefined,{seconds:60,userId:99})).status,400);
+ const saved=await f.request("/refresh","PUT",undefined,{seconds:60});assert.equal(saved.status,200);assert.equal((await saved.json()).refresh.seconds,60);
+ assert.equal((await (await f.request("/")).json()).defaults.refresh.personal,60);
+ f.state.prefs.device.refreshPolicy={mode:"FIXED",seconds:120};assert.equal((await f.request("/refresh","PUT",undefined,{seconds:30})).status,403);
+ assert.equal((await (await f.request("/")).json()).defaults.refresh.seconds,120);
 }));

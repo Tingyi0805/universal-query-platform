@@ -172,3 +172,18 @@ test("PIN page policy: inherit layer sizes, default override, fixed enforcement 
   assert.equal(f.state.pages.length,4);
  }
 });
+
+test("refresh renews current layer witness, but refuses a changed parent source without delivering child",async()=>{
+ const f=hierarchyFixture();f.state.pin=true;f.state.pinApproved=true;f.state.managerApproved=true;
+ const root:any=await f.pinService.create(1,"owner",{},f.identity,f.meta);
+ f.state.rootWitness="4:"+"a".repeat(64);
+ const refreshed:any=await f.pinService.act(1,root.contextId,"owner",f.identity,{kind:"REFRESH"},f.meta);
+ assert.equal(refreshed.depth,1);assert.notEqual(refreshed.rowRefs[0],root.rowRefs[0]);
+ const child:any=await f.pinService.act(1,root.contextId,"owner",f.identity,{kind:"NAVIGATE",edge:"open",rowRef:refreshed.rowRefs[0]},f.meta);
+ f.state.childWitness="4:"+"b".repeat(64);
+ const next:any=await f.pinService.act(1,root.contextId,"owner",f.identity,{kind:"REFRESH"},f.meta);
+ assert.equal(next.depth,2);assert.notEqual(next.rowRefs[0],child.rowRefs[0]);
+ f.state.rootWitness="4:"+"c".repeat(64);const before=f.state.pages.filter(p=>p.queryId===2).length;
+ await assert.rejects(f.pinService.act(1,root.contextId,"owner",f.identity,{kind:"REFRESH"},f.meta),/HIERARCHY_SOURCE_PAGE_CHANGED/);
+ assert.equal(f.state.pages.filter(p=>p.queryId===2).length,before);
+});

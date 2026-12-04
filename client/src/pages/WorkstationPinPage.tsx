@@ -7,11 +7,13 @@ import { useAuth } from "../auth/AuthContext";
 import { QueryHierarchyLauncher, QueryFontSizeSelect, type QueryFontSize } from "../queryHierarchy/QueryHierarchyWorkspace";
 import {executionModes,queryExecutionLabels,hasRequiredQueryValues,type QueryExecutionMode} from "../security/workstationQueryExecution";
 import {pagePolicy,pageSizeOptions,type DevicePagePolicy} from "../security/workstationPagePolicy";
+import {manualRefresh,type RefreshPreference,type RefreshSeconds} from "../security/workstationRefresh";
+import {QueryRefreshSelect} from "../components/QueryRefreshSelect";
 
 type Session = { user: { id: number; username: string; displayName: string } | null; sessionId: string | null; csrfToken: string; idleSeconds: number };
 type Roster={workstation:{code:string;name:string};pinLength:number;users:{username:string;displayName:string}[];page:number;hasNext:boolean};
 type Query = { id: number; code: string; name: string };
-type QueryDefaults={available:boolean;mode:"PERSONAL_FIRST"|"DEVICE_FIRST"|"FIXED";personalQueryId:number|null;defaultQueryId:number|null;personalExecutionMode?:QueryExecutionMode;defaultExecutionMode?:QueryExecutionMode;deviceFontSize?:QueryFontSize;devicePagePolicy?:DevicePagePolicy};
+type QueryDefaults={available:boolean;mode:"PERSONAL_FIRST"|"DEVICE_FIRST"|"FIXED";personalQueryId:number|null;defaultQueryId:number|null;personalExecutionMode?:QueryExecutionMode;defaultExecutionMode?:QueryExecutionMode;deviceFontSize?:QueryFontSize;devicePagePolicy?:DevicePagePolicy;refresh?:RefreshPreference};
 type AutoIntent={sessionId:string;queryId:string;mode:"EXECUTE"|"HIERARCHY"};
 const noDefaults:QueryDefaults={available:false,mode:"PERSONAL_FIRST",personalQueryId:null,defaultQueryId:null};
 type Parameter = { name: string; label: string; dataType: string; isRequired: boolean; runtimeDefaultValue?: unknown; optionMode: string };
@@ -58,6 +60,8 @@ export function WorkstationPinPage() {
   const [personalMode,setPersonalMode]=useState<QueryExecutionMode>("MANUAL"),[autoIntent,setAutoIntent]=useState<AutoIntent|null>(null);
   const consumedAuto=useRef<string|null>(null);
   const [parameters, setParameters] = useState<Parameter[]>([]), [values, setValues] = useState<Record<string, string>>({});
+  const [refreshSaving,setRefreshSaving]=useState(false),[updatedAt,setUpdatedAt]=useState<number|null>(null);
+  const refreshPreference=defaults.refresh??manualRefresh;
   const [resultPage,setResultPage]=useState(1),[resultPageSize,setResultPageSize]=useState(20);
   const [result, setResult] = useState<Result | null>(null), [message, setMessage] = useState("正在確認工作站…"), [busy, setBusy] = useState(false);
   const current = useRef<Session | null>(null), fence = useRef(new WorkstationIdentity()), alive = useRef(true), operation = useRef(false);
@@ -66,7 +70,7 @@ export function WorkstationPinPage() {
   const lastActivity = useRef(Date.now()), lastTouch = useRef(0), channel = useRef<BroadcastChannel | null>(null);
   const updateSession = (value: Session | null) => { current.current = value; setSession(value); };
   function clear() {
-    setResultPage(1);setResultPageSize(20);
+    setResultPage(1);setResultPageSize(20);setUpdatedAt(null);setRefreshSaving(false);
     window.dispatchEvent(new Event("uqp-hierarchy-close"));
     bootEpoch.current++;rosterFence.current.clear();setRoster(null);setRosterSearch("");
     fence.current.clear(); queryFence.current.clear(); selection.current++; updateSession(null); setUsername(""); setPin(""); setCredential("");
@@ -221,7 +225,16 @@ export function WorkstationPinPage() {
       if (alive.current) { clear();needsRecovery.current=true;setMessage("無法登入或配對。請重新選擇帳號後再試；不會自動重送。");await recoverLocked("無法登入或配對。請重新選擇帳號後再試；不會自動重送。",true); }
     } finally { operation.current = false; if (alive.current) {setBusy(false);if(needsRecovery.current)void recoverLocked();} }
   }
+  async function saveRefresh(seconds:RefreshSeconds|null){
+    const state=current.current;if(!state?.user||refreshSaving||refreshPreference.fixed||!defaults.available)return;
+    setRefreshSaving(true);
+    try{const data=await fence.current.run(signal=>apiRequest<{refresh:RefreshPreference}>(base+"/queries/refresh",{method:"PUT",signal,credentials:"same-origin",headers:{"x-workstation-csrf":state.csrfToken},body:JSON.stringify({seconds})},null,()=>false));
+      if(current.current?.sessionId===state.sessionId)setDefaults(old=>({...old,refresh:data.refresh}));
+    }catch{if(current.current?.sessionId===state.sessionId)setMessage("無法儲存刷新設定，請確認目前登入狀態。");}
+    finally{if(current.current?.sessionId===state.sessionId)setRefreshSaving(false);}
+  }
   async function selectQuery(id: string,mode:QueryExecutionMode="MANUAL") {
+    setUpdatedAt(null);
     setAutoIntent(null);
     window.dispatchEvent(new Event("uqp-hierarchy-close"));
     queryFence.current.clear(); const selected = ++selection.current; setQueryId(id); setQueryReady(false); setParameters([]); setValues({}); setResult(null); setMessage("");
@@ -238,17 +251,17 @@ export function WorkstationPinPage() {
       }
     } catch { if (selected === selection.current && current.current?.user) setMessage("無法讀取查詢設定，請重新選取。"); }
   }
-  async function execute(event?: FormEvent) {
-    event?.preventDefault(); if (operation.current || !current.current?.user || !queryReady) return;
+  async function execute(event?: FormEvent,refresh=false) {
+    event?.preventDefault(); if (operation.current || !current.current?.user || !queryReady || document.hidden) return;
     setAutoIntent(null);
     window.dispatchEvent(new Event("uqp-hierarchy-close"));
-    operation.current = true; setBusy(true); setResultPage(1); setResult(null); setMessage("");
+    operation.current = true; setBusy(true); if(!refresh)setResultPage(1);setUpdatedAt(null);setResult(null);setMessage("");
     const state = current.current,selected=selection.current;
     try {
       const data = await fence.current.run(signal => apiRequest<{ result: Result }>(`${base}/queries/${queryId}/execute`, {
         method: "POST", signal, credentials: "same-origin", headers: { "x-workstation-csrf": state.csrfToken }, body: JSON.stringify({ values }),
       }, null, () => false));
-      if(current.current?.sessionId===state.sessionId&&selected===selection.current)setResult(data.result);
+      if(current.current?.sessionId===state.sessionId&&selected===selection.current){setResult(data.result);setUpdatedAt(Date.now());}
     } catch { if (current.current?.sessionId === state.sessionId) setMessage("查詢未完成或授權已變更，沒有保留舊結果。"); }
     finally { operation.current = false; if (alive.current) setBusy(false); }
   }
@@ -258,6 +271,11 @@ export function WorkstationPinPage() {
     consumedAuto.current=autoIntent.sessionId;
     setAutoIntent(null);void execute();
   },[canAuto,autoIntent]);
+  useEffect(()=>{
+    if(!result||!session?.user||busy||refreshSaving||refreshPreference.seconds<=0||!updatedAt)return;
+    const id=window.setTimeout(()=>{if(!document.hidden&&!operation.current&&current.current?.sessionId===session.sessionId&&Date.now()-lastActivity.current<session.idleSeconds*1000)void execute(undefined,true);},refreshPreference.seconds*1000);
+    return()=>window.clearTimeout(id);
+  },[result,session?.sessionId,busy,refreshSaving,refreshPreference.seconds,updatedAt,queryId,values]);
   const fixedPageSize=defaults.devicePagePolicy?.mode==="FIXED";
   const visiblePageSize=fixedPageSize?defaults.devicePagePolicy!.pageSize!:resultPageSize;
   const totalResultPages=Math.max(1,Math.ceil((result?.rows.length??0)/visiblePageSize));
@@ -279,10 +297,10 @@ export function WorkstationPinPage() {
           <span>個人預設：{queries.find(q=>q.id===defaults.personalQueryId)?.name??"未設定或目前不可使用"}{defaults.personalQueryId!==null?`／${queryExecutionLabels[defaults.personalExecutionMode??"MANUAL"]}`:""}</span>
         </>}
       </div>}
-      {queryId && <div className="workstation-query-toolbar"><QueryFontSizeSelect ariaLabel="一般查詢字體大小" value={queryFontSize} onChange={changeQueryFont}/></div>}
-      {queryId && <form className="workstation-query-form" onSubmit={execute}>{parameters.map(p => <label key={p.name}>{p.label || p.name}<input value={values[p.name] ?? ""} required={p.isRequired} type={p.dataType === "DATE" ? "date" : p.dataType === "NUMBER" ? "number" : "text"} onChange={e => {setAutoIntent(null);setValues(old => ({ ...old, [p.name]: e.target.value }));}} /></label>)}<button disabled={busy||!queryReady} type="submit">{busy ? "查詢中…" : "執行查詢"}</button></form>}
-      {queryId && queryReady && session.sessionId && <QueryHierarchyLauncher key={`${session.sessionId}:${queryId}`} queryId={Number(queryId)} values={values} accessToken={null} pinSession={{sessionId:session.sessionId,csrfToken:session.csrfToken}} fontSize={queryFontSize} onFontSizeChange={changeQueryFont} disabled={busy} autoOpen={canAuto&&autoIntent?.mode==="HIERARCHY"} onAutoUnavailable={()=>{setAutoIntent(null);setMessage("預設多層分頁查詢目前不可使用，請選擇其他已授權的查詢或手動執行。");}} onLock={()=>void lock()} onContextExpired={hierarchyExpired} onStart={()=>{setAutoIntent(null);setResult(null);setMessage("");}}/>}
-      {result && <div className="workstation-results"><nav className="workstation-result-pagination" aria-label="一般查詢分頁"><label>每頁筆數<select aria-label="一般查詢每頁筆數" value={visiblePageSize} disabled={fixedPageSize} onChange={e=>{if(!fixedPageSize){setResultPageSize(Number(e.target.value));setResultPage(1);}}}>{pageSizeOptions(visiblePageSize).map(n=><option key={n} value={n}>{n}</option>)}</select></label><span>共 {result.rows.length.toLocaleString()} 筆{result.truncated?"（已達查詢上限）":""}</span><button type="button" className="secondary-button" disabled={shownResultPage<=1} onClick={()=>setResultPage(shownResultPage-1)}>上一頁</button><span>第 {shownResultPage} / {totalResultPages} 頁</span><button type="button" className="secondary-button" disabled={shownResultPage>=totalResultPages} onClick={()=>setResultPage(shownResultPage+1)}>下一頁</button></nav><table><thead><tr>{result.columns.map(c => <th key={c.name}>{c.name}</th>)}</tr></thead><tbody>{result.rows.slice((shownResultPage-1)*visiblePageSize,shownResultPage*visiblePageSize).map((row, i) => <tr key={i}>{result.columns.map(c => <td key={c.name}>{row[c.name] == null ? "" : String(row[c.name])}</td>)}</tr>)}</tbody></table>{result.truncated && <p>結果已截斷，請縮小查詢範圍。</p>}</div>}
+      {queryId && <div className="workstation-query-toolbar"><QueryFontSizeSelect ariaLabel="一般查詢字體大小" value={queryFontSize} onChange={changeQueryFont}/>{defaults.available&&<QueryRefreshSelect preference={refreshPreference} disabled={busy||refreshSaving} onChange={seconds=>void saveRefresh(seconds)}/>}</div>}
+      {queryId && <form className="workstation-query-form" onSubmit={execute}>{parameters.map(p => <label key={p.name}>{p.label || p.name}<input value={values[p.name] ?? ""} required={p.isRequired} type={p.dataType === "DATE" ? "date" : p.dataType === "NUMBER" ? "number" : "text"} onChange={e => {setAutoIntent(null);setResult(null);setUpdatedAt(null);setValues(old => ({ ...old, [p.name]: e.target.value }));}} /></label>)}<button disabled={busy||!queryReady} type="submit">{busy ? "查詢中…" : "執行查詢"}</button></form>}
+      {queryId && queryReady && session.sessionId && <QueryHierarchyLauncher key={`${session.sessionId}:${queryId}`} queryId={Number(queryId)} values={values} accessToken={null} pinSession={{sessionId:session.sessionId,csrfToken:session.csrfToken}} fontSize={queryFontSize} onFontSizeChange={changeQueryFont} disabled={busy} autoOpen={canAuto&&autoIntent?.mode==="HIERARCHY"} onAutoUnavailable={()=>{setAutoIntent(null);setMessage("預設多層分頁查詢目前不可使用，請選擇其他已授權的查詢或手動執行。");}} onLock={()=>void lock()} onContextExpired={hierarchyExpired} refreshSeconds={refreshPreference.seconds} refreshControl={defaults.available?<QueryRefreshSelect ariaLabel="多層查詢刷新頻率" preference={refreshPreference} disabled={refreshSaving} onChange={seconds=>void saveRefresh(seconds)}/>:undefined} onStart={()=>{setAutoIntent(null);setResult(null);setUpdatedAt(null);setMessage("");}}/>}
+      {result && <div className="workstation-results"><nav className="workstation-result-pagination" aria-label="一般查詢分頁"><button type="button" className="secondary-button" disabled={busy} onClick={()=>void execute(undefined,true)}>重新整理</button>{updatedAt!==null&&<span>最後更新時間：{new Date(updatedAt).toLocaleTimeString("zh-TW")}</span>}<label>每頁筆數<select aria-label="一般查詢每頁筆數" value={visiblePageSize} disabled={fixedPageSize} onChange={e=>{if(!fixedPageSize){setResultPageSize(Number(e.target.value));setResultPage(1);}}}>{pageSizeOptions(visiblePageSize).map(n=><option key={n} value={n}>{n}</option>)}</select></label><span>共 {result.rows.length.toLocaleString()} 筆{result.truncated?"（已達查詢上限）":""}</span><button type="button" className="secondary-button" disabled={shownResultPage<=1} onClick={()=>setResultPage(shownResultPage-1)}>上一頁</button><span>第 {shownResultPage} / {totalResultPages} 頁</span><button type="button" className="secondary-button" disabled={shownResultPage>=totalResultPages} onClick={()=>setResultPage(shownResultPage+1)}>下一頁</button></nav><table><thead><tr>{result.columns.map(c => <th key={c.name}>{c.name}</th>)}</tr></thead><tbody>{result.rows.slice((shownResultPage-1)*visiblePageSize,shownResultPage*visiblePageSize).map((row, i) => <tr key={i}>{result.columns.map(c => <td key={c.name}>{row[c.name] == null ? "" : String(row[c.name])}</td>)}</tr>)}</tbody></table>{result.truncated && <p>結果已截斷，請縮小查詢範圍。</p>}</div>}
     </> : <>
       {session?.csrfToken&&<section className="workstation-roster" aria-label="選擇登入人員"><h2>選擇登入人員</h2><form className="workstation-roster-search" onSubmit={e=>{e.preventDefault();void loadRoster(rosterSearch,1).catch(()=>{});}}><label>搜尋員工<input value={rosterSearch} maxLength={80} onChange={e=>setRosterSearch(e.target.value)}/></label><button className="secondary-button" type="submit" disabled={busy}>搜尋</button></form>{roster&&<><div className="workstation-roster-grid">{roster.users.map(u=><button className="secondary-button" type="button" key={u.username} aria-pressed={username===u.username} disabled={busy} onClick={()=>{setUsername(u.username);setPin("");}}>{u.displayName}</button>)}</div>{!roster.users.length&&<p>沒有可使用 PIN 的授權人員；請確認個人 PIN 及工作站授權。</p>}<nav className="touch-actions" aria-label="員工名單分頁"><button className="secondary-button" disabled={busy||roster.page<=1} onClick={()=>void loadRoster(rosterSearch,roster.page-1).catch(()=>{})}>上一頁</button><span>第 {roster.page} 頁</span><button className="secondary-button" disabled={busy||!roster.hasNext} onClick={()=>void loadRoster(rosterSearch,roster.page+1).catch(()=>{})}>下一頁</button></nav></>}</section>}
       <form onSubmit={submit} autoComplete="off"><label>已選擇帳號<input aria-label="帳號" autoComplete="off" readOnly value={roster?.users.find(u=>u.username===username)?.displayName??""} /></label>

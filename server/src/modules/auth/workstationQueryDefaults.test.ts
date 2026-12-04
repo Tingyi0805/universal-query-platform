@@ -42,3 +42,14 @@ test("device pagination is independent of default query and bounds fixed/default
  assert.equal(effectivePageSize({mode:"DEFAULT",pageSize:15},20,50),50);
  for(const invalid of [{mode:"FIXED",pageSize:0},{mode:"DEFAULT",pageSize:101},{mode:"INHERIT",pageSize:20},{mode:"FIXED",pageSize:1.5}])assert.equal(devicePagePolicySchema.safeParse(invalid).success,false);
 });
+
+import {deviceRefreshSchema,resolveRefresh} from "./workstationRefreshPolicy.js";
+test("refresh preference distinguishes manual zero from inherited null",()=>{
+ assert.equal(resolveRefresh({mode:"PERSONAL_FIRST",seconds:60},0).seconds,0);
+ assert.equal(resolveRefresh({mode:"PERSONAL_FIRST",seconds:60},null).seconds,60);
+ assert.equal(resolveRefresh({mode:"DEVICE_FIRST",seconds:0},60).seconds,0);
+ assert.equal(resolveRefresh({mode:"DEVICE_FIRST",seconds:null},60).seconds,60);
+ assert.equal(resolveRefresh({mode:"FIXED",seconds:120},30).seconds,120);
+ assert.equal(deviceRefreshSchema.safeParse({mode:"FIXED",seconds:null}).success,false);
+ assert.equal(deviceRefreshSchema.safeParse({mode:"DEFAULT",seconds:1}).success,false);
+});

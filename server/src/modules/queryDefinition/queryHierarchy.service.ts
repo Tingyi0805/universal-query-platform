@@ -72,10 +72,10 @@ export function createQueryHierarchyService(deps=hierarchyServiceDependencies,mo
    if(!matchesBinding(c.bindings[n.id],state)||c.evidence.get(n.id)!==state.evidence)throw new QueryDeliveryError("HIERARCHY_AUTHORIZATION_CHANGED",403);states.set(n.id,state);}
   return states;
  }
- async function deliver(id:string,c:Context,stack:Frame[],identity:HierarchyIdentity,meta:Meta){
+ async function deliver(id:string,c:Context,stack:Frame[],identity:HierarchyIdentity,meta:Meta,refresh=false){
   let audit:number|null=null;const started=deps.now();
   try{
-   const checked=await check(id,c,identity);const frame=stack.at(-1)!,node=c.graph.nodes.find(n=>n.id===frame.node)!;
+   const checked=await check(id,c,identity);let frame=stack.at(-1)!;const node=c.graph.nodes.find(n=>n.id===frame.node)!;
    const state=await inspect(node,c.graph,identity);
    if(!matchesBinding(c.bindings[node.id],state)||c.evidence.has(node.id)&&c.evidence.get(node.id)!==state.evidence)throw new QueryDeliveryError("HIERARCHY_AUTHORIZATION_CHANGED",403);
    if(stack.length>1){const edge=c.graph.edges.find(e=>e.from===stack.at(-2)!.node&&e.to===node.id);
@@ -86,9 +86,30 @@ export function createQueryHierarchyService(deps=hierarchyServiceDependencies,mo
    const sort=frame.controls.sort?{column:select(frame.controls.sort.column),direction:frame.controls.sort.direction}:null;
    audit=await deps.startAudit({eventType:"QUERY_EXECUTE",userId:state.c.actor.userId,queryDefinitionId:state.c.query.id,datasetId:state.c.query.datasetId,parameters:null,...meta});
    if(!audit||!Number.isSafeInteger(audit)||audit<=0)throw new QueryDeliveryError("QUERY_AUDIT_REQUIRED",503);
-   const controlKey=hash([search,sort]),expectedWitness=frame.witness?.controls===controlKey?frame.witness.source:undefined;
+   // A refresh establishes a new witness only for the current layer. Verify
+   // every ancestor against its old witness before reusing any bound values.
+   // Never deliver ancestor rows or navigate using newly substituted keys.
+   if(refresh){
+    for(const parent of stack.slice(0,-1)){
+     const ancestor=checked.get(parent.node),ancestorNode=c.graph.nodes.find(n=>n.id===parent.node);
+     if(!ancestor||!ancestorNode||!parent.witness)throw new QueryDeliveryError("HIERARCHY_SOURCE_PAGE_CHANGED");
+     const selectAncestor=(key:string)=>{const col=ancestor.columns.find(x=>x.key===key&&x.canFilter);if(!col)throw new QueryDeliveryError("HIERARCHY_COLUMN_KEY_INVALID",400);return col.columnName;};
+     const ancestorSearch=parent.controls.search?{column:selectAncestor(parent.controls.search.column),text:parent.controls.search.text}:null;
+     const ancestorSort=parent.controls.sort?{column:selectAncestor(parent.controls.sort.column),direction:parent.controls.sort.direction}:null;
+     if(parent.witness.controls!==hash([ancestorSearch,ancestorSort]))throw new QueryDeliveryError("HIERARCHY_SOURCE_PAGE_CHANGED");
+     const verified=await deps.page(ancestor.c,parent.values,{...parent.controls,pageSize:effectivePageSize(c.pagePolicy,ancestorNode.pageSize,parent.controls.pageSize),orderBy:ancestorNode.orderBy,search:ancestorSearch,sort:ancestorSort,expectedWitness:parent.witness.source});
+     if(verified.sourceWitness!==parent.witness.source)throw new QueryDeliveryError("HIERARCHY_SOURCE_PAGE_CHANGED");
+    }
+   }
+   const controlKey=hash([search,sort]),expectedWitness=!refresh&&frame.witness?.controls===controlKey?frame.witness.source:undefined;
    const pageSize=effectivePageSize(c.pagePolicy,node.pageSize,frame.controls.pageSize);
-   const output=await deps.page(state.c,frame.values,{...frame.controls,pageSize,orderBy:node.orderBy,search,sort,expectedWitness});
+   const fetchPage=()=>deps.page(state.c,frame.values,{...frame.controls,pageSize,orderBy:node.orderBy,search,sort,expectedWitness});
+   let output:Awaited<ReturnType<typeof deps.page>>;
+   try{output=await fetchPage();}catch(error){
+    if(!refresh||frame.controls.page===1||!(error instanceof Error)||error.message!=="HIERARCHY_PAGE_OUT_OF_RANGE")throw error;
+    frame={...frame,controls:{...frame.controls,page:1}};stack=stack.map((f,i)=>i===stack.length-1?frame:f);
+    output=await fetchPage();
+   }
    if(output.pagination.pageSize!==pageSize)throw new QueryDeliveryError("HIERARCHY_PAGE_SIZE_MISMATCH",503);
    if(typeof output.sourceWitness!=="string"||!/^(0|[1-9][0-9]*):[a-f0-9]{64}$/.test(output.sourceWitness))throw new QueryDeliveryError("HIERARCHY_PAGING_WITNESS_REQUIRED",503);
    if(expectedWitness&&expectedWitness!==output.sourceWitness)throw new QueryDeliveryError("HIERARCHY_SOURCE_PAGE_CHANGED");
@@ -125,7 +146,7 @@ export function createQueryHierarchyService(deps=hierarchyServiceDependencies,mo
   if(contexts.size>=100)throw new QueryDeliveryError("HIERARCHY_CAPACITY",503);
   const id=opaque(),c:Context={root,owner,savedRevision:saved.revision,graph:g,expires:deps.now()+contextLifetime(actor),stack:[],rows:new Map(),bindings:saved.bindings,evidence:new Map([[g.root,state.evidence]]),busy:true,bytes:0,pagePolicy:policyFor(actor)};
   contexts.set(id,c);try{return await deliver(id,c,[{node:g.root,values,controls:hierarchyPageSchema.parse({})}],identity,meta);}finally{c.busy=false;}
- },async act(root:number,id:string,owner:string,identity:HierarchyIdentity,action:{kind:"PAGE"|"NAVIGATE"|"BACK"|"DELETE";edge?:string;rowRef?:string;controls?:HierarchyPage},meta:Meta){
+ },async act(root:number,id:string,owner:string,identity:HierarchyIdentity,action:{kind:"PAGE"|"NAVIGATE"|"BACK"|"DELETE"|"REFRESH";edge?:string;rowRef?:string;controls?:HierarchyPage},meta:Meta){
   sweep();const c=contexts.get(id);if(!c||c.root!==root||c.owner!==owner)throw new QueryDeliveryError("HIERARCHY_CONTEXT_NOT_FOUND",404);
   const actor=await requireIdentity(identity);
   if(action.kind==="DELETE"){contexts.delete(id);return {status:"OK"};}
@@ -139,11 +160,11 @@ export function createQueryHierarchyService(deps=hierarchyServiceDependencies,mo
     const newSize=effectivePageSize(c.pagePolicy,node.pageSize,requested);
     stack[stack.length-1]={...frame,controls:{...next,page:newSize===oldSize?next.page:1,pageSize:requested}};
    }
-   else{const edge=c.graph.edges.find(e=>e.id===action.edge&&e.from===stack.at(-1)!.node),row=c.rows.get(action.rowRef??"");
+   else if(action.kind==="NAVIGATE"){const edge=c.graph.edges.find(e=>e.id===action.edge&&e.from===stack.at(-1)!.node),row=c.rows.get(action.rowRef??"");
     if(!edge||!row)throw new QueryDeliveryError("HIERARCHY_ROW_REFERENCE_INVALID",403);
     const values:Record<string,unknown>=Object.create(null);for(const b of edge.bindings){const v=typedDrillValue(row[b.field],b.type);if(typeof v==="number"&&!Number.isSafeInteger(v))throw new QueryDeliveryError("HIERARCHY_BINDING_PRECISION",400);values[b.parameter]=v;}
     stack.push({node:edge.to,values,controls:hierarchyPageSchema.parse({})});}
-   return await deliver(id,c,stack,identity,meta);
+   return await deliver(id,c,stack,identity,meta,action.kind==="REFRESH");
   }catch(e){contexts.delete(id);throw e;}finally{c.busy=false;}
  }};
 }

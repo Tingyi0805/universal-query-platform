@@ -16,7 +16,7 @@ const values=z.record(z.string().regex(/^[A-Z][A-Z0-9_]{0,99}$/),z.union([atom,z
 export const hierarchyRouteDependencies={authenticate:authenticateJwt,identity:createRuntimeIdentityVerifier(),store:queryHierarchyRepository,service:queryHierarchyService};
 export function createQueryHierarchyRouter(deps=hierarchyRouteDependencies,pinIdentity?:(req:Request,tx?:sql.Transaction)=>Promise<RuntimeIdentity>){
  const router=Router();if(!pinIdentity)router.use("/:id/hierarchy",deps.authenticate);router.use("/:id/hierarchy",(_req,res,next)=>{res.setHeader("Cache-Control","no-store");next();});
- const handle=(kind:"CAPABILITY"|"CONFIG"|"SAVE"|"OPTIONS"|"CREATE"|"PAGE"|"NAVIGATE"|"BACK"|"DELETE")=>async(req:import("express").Request,res:import("express").Response)=>{
+ const handle=(kind:"CAPABILITY"|"CONFIG"|"SAVE"|"OPTIONS"|"CREATE"|"PAGE"|"NAVIGATE"|"BACK"|"DELETE"|"REFRESH")=>async(req:import("express").Request,res:import("express").Response)=>{
   try{
    if(Object.keys(req.query).length)throw new QueryDeliveryError("VALIDATION_ERROR",400);
    const root=id.parse(req.params.id),read=(tx?:sql.Transaction)=>pinIdentity?pinIdentity(req,tx):deps.identity(req.headers.authorization,tx);
@@ -49,7 +49,7 @@ export function createQueryHierarchyRouter(deps=hierarchyRouteDependencies,pinId
  router.get("/:id/hierarchy/capabilities",handle("CAPABILITY"));
  router.get("/:id/hierarchy/configuration",handle("CONFIG"));router.put("/:id/hierarchy/configuration",handle("SAVE"));router.get("/:id/hierarchy/options",handle("OPTIONS"));
  router.post("/:id/hierarchy/contexts",handle("CREATE"));
- for(const kind of ["PAGE","NAVIGATE","BACK"] as const)router.post(`/:id/hierarchy/contexts/:contextId/${kind.toLowerCase()}`,handle(kind));
+ for(const kind of ["PAGE","NAVIGATE","BACK","REFRESH"] as const)router.post(`/:id/hierarchy/contexts/:contextId/${kind.toLowerCase()}`,handle(kind));
  router.delete("/:id/hierarchy/contexts/:contextId",handle("DELETE"));
  return router;
 }
