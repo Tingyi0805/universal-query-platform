@@ -118,3 +118,15 @@ test("a child without independent PIN approval never executes; a switch during d
  await assert.rejects(f.pinService.act(1,next.contextId,"a",f.identity,{kind:"PAGE",controls:hierarchyPageSchema.parse({})},f.meta));
  assert.equal(f.state.successes,2);
 });
+
+test("PIN hierarchy uses verified device idle duration and renews only after an authorized hierarchy action",async()=>{
+ const f=hierarchyFixture();f.state.managerApproved=true;f.state.pinApproved=true;f.state.pin=true;f.state.pinIdleSeconds=300;
+ const root:any=await f.pinService.create(1,"pin-A",{},f.identity,f.meta);
+ assert.equal(Date.parse(root.expiresAtUtc)-f.state.now,300000);
+ f.state.now+=121000;
+ const child:any=await f.pinService.act(1,root.contextId,"pin-A",f.identity,{kind:"NAVIGATE",edge:"open",rowRef:root.rowRefs[0]},f.meta);
+ assert.equal(child.depth,2);assert.equal(Date.parse(child.expiresAtUtc)-f.state.now,300000);
+ f.state.now+=300001;
+ await assert.rejects(f.pinService.act(1,root.contextId,"pin-A",f.identity,{kind:"BACK"},f.meta),/CONTEXT_NOT_FOUND|CONTEXT_EXPIRED/);
+ assert.equal(f.state.successes,2);
+});

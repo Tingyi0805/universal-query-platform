@@ -20,7 +20,7 @@ export class QueryDeliveryError extends Error {
 }
 export type DeliveryAction = "VIEW" | "EXECUTE" | "EXPORT";
 export type RuntimeIdentity = { userId: number; tokenVersion: number; permissions: string[];
-  pinSession?: { sessionId: string; generation: string; credentialVersion: number; pinVersion: number } };
+  pinSession?: { sessionId: string; generation: string; credentialVersion: number; pinVersion: number }; pinIdleSeconds?: number };
 
 /** Re-verifies signature, expiry and current session at every delivery boundary. */
 export function createRuntimeIdentityVerifier(session = getTokenSessionState) {

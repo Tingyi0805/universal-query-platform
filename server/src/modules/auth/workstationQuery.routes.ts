@@ -28,7 +28,7 @@ export function createWorkstationQueryRouter(sessions = workstationSessions,
     const root=/^\/(\d+)(?:\/|$)/.exec(req.path);
     if(root&&preferences)assertFixedQueryDefault(await preferences.readDevice(actor.workstationId,tx),Number(root[1]));
     return { userId: actor.userId, tokenVersion: actor.tokenVersion, permissions: actor.permissions,
-      pinSession: { sessionId: actor.sessionId, generation: actor.generation, credentialVersion: actor.credentialVersion, pinVersion: actor.pinVersion } };
+      pinSession: { sessionId: actor.sessionId, generation: actor.generation, credentialVersion: actor.credentialVersion, pinVersion: actor.pinVersion },pinIdleSeconds:actor.idleSeconds };
   };
   const delivery = deps.delivery;
   const openView=(id:number,req:Request)=>{

@@ -20,13 +20,13 @@ function checked(v:View):View{
 }
 type PinContext={sessionId:string;csrfToken:string};
 export type QueryFontSize="small"|"medium"|"large"|"extra-large";
-type FontPreference={fontSize?:QueryFontSize;onFontSizeChange?:(size:QueryFontSize)=>void};
+type FontPreference={fontSize?:QueryFontSize;onFontSizeChange?:(size:QueryFontSize)=>void;onContextExpired?:()=>void};
 export function QueryFontSizeSelect({value,onChange,ariaLabel="字體大小"}:{value:QueryFontSize;onChange:(size:QueryFontSize)=>void;ariaLabel?:string}){
  return <label className="hierarchy-font-control">字體大小<select aria-label={ariaLabel} value={value} onChange={e=>onChange(e.target.value as QueryFontSize)}><option value="small">小</option><option value="medium">中</option><option value="large">大</option><option value="extra-large">特大</option></select></label>;
 }
 function hierarchyPath(queryId:number,pin?:PinContext){return `${pin?"/workstations/current":""}/queries/${queryId}/hierarchy`;}
 function pinOptions(pin?:PinContext):RequestInit{return pin?{credentials:"same-origin",headers:{"x-workstation-csrf":pin.csrfToken}}:{};}
-export function QueryHierarchyWorkspace({rootQueryId,values,accessToken,onExit,pinSession,onLock,fontSize:preferredFontSize,onFontSizeChange}:{rootQueryId:number;values:Record<string,unknown>;accessToken:string|null;onExit:()=>void;pinSession?:PinContext;onLock?:()=>void}&FontPreference){
+export function QueryHierarchyWorkspace({rootQueryId,values,accessToken,onExit,pinSession,onLock,fontSize:preferredFontSize,onFontSizeChange,onContextExpired}:{rootQueryId:number;values:Record<string,unknown>;accessToken:string|null;onExit:()=>void;pinSession?:PinContext;onLock?:()=>void}&FontPreference){
  const base=hierarchyPath(rootQueryId,pinSession),[view,setView]=useState<View|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState("");
  const [localFontSize,setLocalFontSize]=useState<QueryFontSize>("medium");
  const fontSize=preferredFontSize??localFontSize,setFontSize=onFontSizeChange??setLocalFontSize;
@@ -42,6 +42,7 @@ export function QueryHierarchyWorkspace({rootQueryId,values,accessToken,onExit,p
  }
  function expire(){
   if(!alive.current)return;
+  if(pinSession&&onContextExpired){discard("");exit.current();onContextExpired();return;}
   if(pinSession&&onLock){discard("");onLock();return;}
   discard("查詢階層已到期，已清除資料；請重新回主層。");
  }
@@ -54,7 +55,8 @@ export function QueryHierarchyWorkspace({rootQueryId,values,accessToken,onExit,p
   }catch(error){if(alive.current&&epoch.current===current){
    const details=error as {code?:unknown;requestId?:unknown;status?:unknown}|null;
    const code=typeof details?.code==="string"&&/^[A-Z][A-Z0-9_]{1,95}$/.test(details.code)?details.code:"";
-   if(pinSession&&onLock&&(details?.status===401||code==="PIN_SESSION_INVALID"||code==="HIERARCHY_CONTEXT_EXPIRED"||(path!=="/contexts"&&code==="HIERARCHY_CONTEXT_NOT_FOUND"))){expire();return;}
+   if(pinSession&&onLock&&(details?.status===401||code==="PIN_SESSION_INVALID")){discard("");onLock();return;}
+   if(pinSession&&(code==="HIERARCHY_CONTEXT_EXPIRED"||(path!=="/contexts"&&code==="HIERARCHY_CONTEXT_NOT_FOUND"))){expire();return;}
    const requestId=typeof details?.requestId==="string"&&/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(details.requestId)?details.requestId:"";
    const reason=code==="HIERARCHY_NON_UNIQUE_ORDER"?"排序鍵有重複，請管理者設定可唯一識別每列的欄位。":
     code==="HIERARCHY_SOURCE_PAGE_CHANGED"?"來源資料已異動，請重新回主層。":
@@ -98,7 +100,7 @@ export function QueryHierarchyWorkspace({rootQueryId,values,accessToken,onExit,p
  {view.pagination.capped&&<p className="runtime-pagination-note" role="status">已達 Dataset 筆數上限，並非來源全部資料。</p>}<p className="hierarchy-hint">每頁由伺服器取得並重新稽核；欄位搜尋／排序僅限允許原始顯示的欄位。</p></>}
  </section>;
 }
-export function QueryHierarchyLauncher({queryId,values,accessToken,onStart,pinSession,disabled=false,onLock,autoOpen=false,onAutoUnavailable,fontSize,onFontSizeChange}:{queryId:number;values:Record<string,unknown>;accessToken:string|null;onStart:()=>void;pinSession?:PinContext;disabled?:boolean;onLock?:()=>void;autoOpen?:boolean;onAutoUnavailable?:()=>void}&FontPreference){
+export function QueryHierarchyLauncher({queryId,values,accessToken,onStart,pinSession,disabled=false,onLock,autoOpen=false,onAutoUnavailable,fontSize,onFontSizeChange,onContextExpired}:{queryId:number;values:Record<string,unknown>;accessToken:string|null;onStart:()=>void;pinSession?:PinContext;disabled?:boolean;onLock?:()=>void;autoOpen?:boolean;onAutoUnavailable?:()=>void}&FontPreference){
  const identityKey=pinSession?.sessionId??accessToken;
  const [available,setAvailable]=useState(false),[capabilityChecked,setCapabilityChecked]=useState(false),autoAttempt=useRef(false),[active,setActive]=useState<{values:Record<string,unknown>;token:string|null;queryId:number}|null>(null);
  useEffect(()=>{setAvailable(false);setCapabilityChecked(false);autoAttempt.current=false;setActive(null);const c=new AbortController();void apiRequest<{available:boolean}>(hierarchyPath(queryId,pinSession)+"/capabilities",{...pinOptions(pinSession),signal:c.signal},pinSession?null:accessToken,()=>!pinSession&&!c.signal.aborted).then(v=>{if(!c.signal.aborted){setAvailable(v.available===true);setCapabilityChecked(true);}}).catch(()=>{if(!c.signal.aborted)setCapabilityChecked(true);});
@@ -110,5 +112,5 @@ export function QueryHierarchyLauncher({queryId,values,accessToken,onStart,pinSe
   autoAttempt.current=true;
   if(available&&!active)start();else if(!available)onAutoUnavailable?.();
  },[autoOpen,disabled,capabilityChecked,available,active,pinSession?.sessionId]);
- return <>{available&&!active&&<div className="hierarchy-launcher"><button className="secondary-button" type="button" disabled={disabled} onClick={start}>開啟多層分頁查詢</button></div>}{active&&active.token===identityKey&&active.queryId===queryId&&<QueryHierarchyWorkspace rootQueryId={queryId} values={active.values} accessToken={accessToken} pinSession={pinSession} onLock={onLock} onExit={()=>setActive(null)} fontSize={fontSize} onFontSizeChange={onFontSizeChange}/>}</>;
+ return <>{available&&!active&&<div className="hierarchy-launcher"><button className="secondary-button" type="button" disabled={disabled} onClick={start}>開啟多層分頁查詢</button></div>}{active&&active.token===identityKey&&active.queryId===queryId&&<QueryHierarchyWorkspace rootQueryId={queryId} values={active.values} accessToken={accessToken} pinSession={pinSession} onLock={onLock} onExit={()=>setActive(null)} fontSize={fontSize} onFontSizeChange={onFontSizeChange} onContextExpired={onContextExpired}/>}</>;
 }

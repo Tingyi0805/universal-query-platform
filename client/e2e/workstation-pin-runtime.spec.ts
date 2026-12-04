@@ -1,11 +1,11 @@
 import { test, expect, type Page } from "@playwright/test";
 async function setup(page: Page, hierarchy=false, defaultsEnabled=false) {
   const state = { user: null as { id: number; username: string; displayName: string } | null, sessionId: null as string | null,
-    failLogin: false, locks: 0, logins: 0, executes:0, mode:"PERSONAL_FIRST" as "PERSONAL_FIRST"|"DEVICE_FIRST"|"FIXED", deviceDefault:4 as number|null, personal:{} as Record<string,number|null>, personalExecution:{} as Record<string,string>,deviceExecution:"MANUAL",stationId:1,deviceFontSize:"medium",resultCount:1,required:false,expireHierarchy:false,pending: null as (() => void) | null, delay: false, hierarchyRequests:[] as {path:string;csrf:string|null;authorization:string|null}[] };
+    failLogin: false, locks: 0, logins: 0, executes:0, mode:"PERSONAL_FIRST" as "PERSONAL_FIRST"|"DEVICE_FIRST"|"FIXED", deviceDefault:4 as number|null, personal:{} as Record<string,number|null>, personalExecution:{} as Record<string,string>,deviceExecution:"MANUAL",stationId:1,deviceFontSize:"medium",resultCount:1,idleSeconds:180,required:false,expireHierarchy:false,pending: null as (() => void) | null, delay: false, hierarchyRequests:[] as {path:string;csrf:string|null;authorization:string|null}[] };
   await page.route("**/api/workstations/current/**", async route => {
     const path = new URL(route.request().url()).pathname.split("/current")[1]!;
     let body: unknown = {};
-    if (path === "/session") body = { user: state.user, sessionId: state.sessionId, csrfToken: "synthetic-csrf", idleSeconds: 180 };
+    if (path === "/session") body = { user: state.user, sessionId: state.sessionId, csrfToken: "synthetic-csrf", idleSeconds: state.idleSeconds };
     else if(path==="/roster")body={workstation:{code:"TEST01",name:"測試工作站"},pinLength:6,users:[{username:"A",displayName:"員工 A"},{username:"B",displayName:"員工 B"}],page:1,hasNext:false};
     else if (path === "/login") {
       state.logins++;
@@ -13,7 +13,7 @@ async function setup(page: Page, hierarchy=false, defaultsEnabled=false) {
       const input = route.request().postDataJSON();
       state.user = { id: state.logins, username: input.username, displayName: input.username === "A" ? "員工 A" : "員工 B" };
       state.sessionId = `session-${state.logins}`;
-      body = { user: state.user, sessionId: state.sessionId, csrfToken: "synthetic-session-csrf", idleSeconds: 180 };
+      body = { user: state.user, sessionId: state.sessionId, csrfToken: "synthetic-session-csrf", idleSeconds: state.idleSeconds };
     } else if (path === "/lock" || path === "/logout") { state.locks++; state.user = null; state.sessionId = null; body = { status: "OK" }; }
     else if (path === "/activity") body = { status: "OK", sessionId: state.sessionId };
     else if(path==="/queries"){
@@ -35,7 +35,7 @@ async function setup(page: Page, hierarchy=false, defaultsEnabled=false) {
       else{
         if(child&&state.delay)await new Promise<void>(resolve=>{state.pending=resolve;});
         if(state.expireHierarchy){await route.fulfill({status:410,json:{error:{code:"HIERARCHY_CONTEXT_EXPIRED"}}});return;}
-        body={contextId:"A".repeat(43),expiresAtUtc:new Date(Date.now()+120000).toISOString(),depth:child?2:1,trail:child?["主層","明細"]:["主層"],query:{name:child?"明細":"主層"},layout:"TABLE",controls:{page:1,search:null,sort:null},result:{columns:[{name:"ROOM"}],rows:[{ROOM:child?`${actor}-DETAIL-ONLY`:`${actor}-ROOT-ONLY`}]},pagination:{page:1,pageSize:20,totalRows:1,totalPages:1,capped:false},columns:[{key:"c0",name:"ROOM",label:"房間",canFilter:true,alignment:"LEFT"}],rowRefs:["B".repeat(43)],actions:child?[]:[{id:"open",label:"明細",trigger:"COLUMN",display:"PAGE",columnKey:"c0"}]};
+        body={contextId:"A".repeat(43),expiresAtUtc:new Date(Date.now()+state.idleSeconds*1000).toISOString(),depth:child?2:1,trail:child?["主層","明細"]:["主層"],query:{name:child?"明細":"主層"},layout:"TABLE",controls:{page:1,search:null,sort:null},result:{columns:[{name:"ROOM"}],rows:[{ROOM:child?`${actor}-DETAIL-ONLY`:`${actor}-ROOT-ONLY`}]},pagination:{page:1,pageSize:20,totalRows:1,totalPages:1,capped:false},columns:[{key:"c0",name:"ROOM",label:"房間",canFilter:true,alignment:"LEFT"}],rowRefs:["B".repeat(43)],actions:child?[]:[{id:"open",label:"明細",trigger:"COLUMN",display:"PAGE",columnKey:"c0"}]};
       }
     }
     else if (path === "/queries/4/execute") {
@@ -249,13 +249,15 @@ test("unavailable automatic hierarchy does not fall back to unrequested executio
  await expect(page.getByRole("button",{name:"執行查詢",exact:true})).toBeEnabled();
 });
 
-test("PIN hierarchy context expiry at second layer locks the workstation and restores roster",async({page})=>{
- await page.clock.install();const state=await setup(page,true);await login(page);
+test("PIN hierarchy uses workstation idle duration at second layer and restores roster",async({page})=>{
+ await page.clock.install();const state=await setup(page,true);state.idleSeconds=300;await login(page);
  await page.getByLabel("查詢",{exact:true}).selectOption("4");
  await page.getByRole("button",{name:"開啟多層分頁查詢",exact:true}).click();
  await page.getByRole("button",{name:"A-ROOT-ONLY",exact:true}).click();
  await expect(page.getByText("A-DETAIL-ONLY",{exact:true})).toBeVisible();
  await page.clock.fastForward(121000);
+ await expect(page.getByText("A-DETAIL-ONLY",{exact:true})).toBeVisible();
+ await page.clock.fastForward(184000);
  await expect(page.getByRole("button",{name:"員工 B",exact:true})).toBeVisible();
  await expect(page.getByLabel("PIN",{exact:true})).toHaveValue("");
  await expect(page.getByRole("region",{name:"多層資料查詢"})).toHaveCount(0);
@@ -265,16 +267,18 @@ test("PIN hierarchy context expiry at second layer locks the workstation and res
  await login(page,"B");
  await expect(page.getByText("A-DETAIL-ONLY",{exact:true})).toHaveCount(0);
 });
-test("PIN server context expiry also locks without reissuing the root query",async({page})=>{
+test("PIN server context expiry clears rows without locking a still-valid session or reissuing the root query",async({page})=>{
  const state=await setup(page,true);await login(page);
  await page.getByLabel("查詢",{exact:true}).selectOption("4");
  await page.getByRole("button",{name:"開啟多層分頁查詢",exact:true}).click();
  await expect(page.getByRole("button",{name:"A-ROOT-ONLY",exact:true})).toBeVisible();
  state.expireHierarchy=true;
  await page.getByRole("button",{name:"A-ROOT-ONLY",exact:true}).click();
- await expect(page.getByRole("button",{name:"員工 B",exact:true})).toBeVisible();
+ await expect(page.getByText("目前使用者：員工 A")).toBeVisible();
  await expect(page.getByRole("region",{name:"多層資料查詢"})).toHaveCount(0);
- expect(state.locks).toBe(1);
+ await expect(page.getByText("A-ROOT-ONLY",{exact:true})).toHaveCount(0);
+ await expect(page.getByRole("status")).toContainText("多層查詢已到期");
+ expect(state.locks).toBe(0);
  expect(state.hierarchyRequests.filter(r=>r.path.endsWith("/contexts")).length).toBe(1);
 });
 test("PIN root and PAGE details share fullscreen layout and four font sizes",async({page})=>{

@@ -24,6 +24,7 @@ export function hierarchyVisibleColumns(c:HierarchyOpen){
  return reports.map((r,i)=>({...r,key:`c${i}`,canFilter:"receipt" in c?c.receipt.approval.columns.includes(r.columnName):c.snapshot.policy.rules.some(p=>p.columnName===r.columnName&&p.mode==="NONE")}));
 }
 export function createQueryHierarchyService(deps=hierarchyServiceDependencies,mode:"JWT"|"PIN"="JWT"){
+ const contextLifetime=(actor:Awaited<ReturnType<HierarchyIdentity>>)=>mode==="PIN"?1000*(Number.isInteger(actor.pinIdleSeconds)&&actor.pinIdleSeconds!>=60&&actor.pinIdleSeconds!<=900?actor.pinIdleSeconds!:180):120000;
  const contexts=new Map<string,Context>();const sweep=()=>{for(const [id,c] of contexts)if(c.expires<=deps.now())contexts.delete(id);};
  const timer=setInterval(sweep,10000);timer.unref();
  const requireIdentity=async(identity:HierarchyIdentity,tx?:sql.Transaction)=>{const a=await identity(tx);if(Boolean(a.pinSession)!==(mode==="PIN"))throw new QueryDeliveryError("PIN_HIERARCHY_NOT_VERIFIED",403);return a;};
@@ -100,21 +101,21 @@ export function createQueryHierarchyService(deps=hierarchyServiceDependencies,mo
   const parameters=runtimeParameterDefinitions(c.dataset.sqlText,await deps.parameters(c.query.datasetId));await c.revalidate();
   return {columns:columns.map(r=>({name:r.columnName,label:r.displayLabel,canBind:r.canFilter})),parameters:parameters.map(p=>({name:p.name,dataType:p.dataType,controlType:p.controlType}))};
  },async create(root:number,owner:string,values:Record<string,unknown>,identity:HierarchyIdentity,meta:Meta){
-  sweep();await requireIdentity(identity);if(contexts.size>=100)throw new QueryDeliveryError("HIERARCHY_CAPACITY",503);
+  sweep();const actor=await requireIdentity(identity);if(contexts.size>=100)throw new QueryDeliveryError("HIERARCHY_CAPACITY",503);
   const saved=await deps.store.read(root);if(!saved)throw new QueryDeliveryError("HIERARCHY_NOT_CONFIGURED",404);
   const g=parseHierarchyGraph(saved.graph);if(g.nodes.find(n=>n.id===g.root)!.queryId!==root)throw new QueryDeliveryError("HIERARCHY_ROOT_MISMATCH",400);
   const state=await inspect(g.nodes.find(n=>n.id===g.root)!,g,identity);
   if(saved.bindings[g.root]!==state.binding)throw new QueryDeliveryError("HIERARCHY_SAVED_BINDING_STALE");
   if(Object.keys(values).some(k=>!state.parameters.some(p=>p.name===k)))throw new QueryDeliveryError("HIERARCHY_PARAMETERS_INVALID",400);
   if(contexts.size>=100)throw new QueryDeliveryError("HIERARCHY_CAPACITY",503);
-  const id=opaque(),c:Context={root,owner,savedRevision:saved.revision,graph:g,expires:deps.now()+120000,stack:[],rows:new Map(),bindings:saved.bindings,evidence:new Map([[g.root,state.evidence]]),busy:true,bytes:0};
+  const id=opaque(),c:Context={root,owner,savedRevision:saved.revision,graph:g,expires:deps.now()+contextLifetime(actor),stack:[],rows:new Map(),bindings:saved.bindings,evidence:new Map([[g.root,state.evidence]]),busy:true,bytes:0};
   contexts.set(id,c);try{return await deliver(id,c,[{node:g.root,values,controls:hierarchyPageSchema.parse({})}],identity,meta);}finally{c.busy=false;}
  },async act(root:number,id:string,owner:string,identity:HierarchyIdentity,action:{kind:"PAGE"|"NAVIGATE"|"BACK"|"DELETE";edge?:string;rowRef?:string;controls?:HierarchyPage},meta:Meta){
   sweep();const c=contexts.get(id);if(!c||c.root!==root||c.owner!==owner)throw new QueryDeliveryError("HIERARCHY_CONTEXT_NOT_FOUND",404);
-  await requireIdentity(identity);
+  const actor=await requireIdentity(identity);
   if(action.kind==="DELETE"){contexts.delete(id);return {status:"OK"};}
   if(c.busy)throw new QueryDeliveryError("HIERARCHY_CONTEXT_BUSY");c.busy=true;
-  try{await check(id,c,identity);const stack=c.stack.map(f=>({...f}));
+  try{await check(id,c,identity);if(mode==="PIN")c.expires=deps.now()+contextLifetime(actor);const stack=c.stack.map(f=>({...f}));
    if(action.kind==="BACK"){if(stack.length<2)throw new QueryDeliveryError("HIERARCHY_NO_PARENT",400);stack.pop();}
    else if(action.kind==="PAGE")stack[stack.length-1]={...stack.at(-1)!,controls:hierarchyPageSchema.parse(action.controls)};
    else{const edge=c.graph.edges.find(e=>e.id===action.edge&&e.from===stack.at(-1)!.node),row=c.rows.get(action.rowRef??"");
