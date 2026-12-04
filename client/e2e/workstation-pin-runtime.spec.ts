@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 async function setup(page: Page, hierarchy=false, defaultsEnabled=false) {
-  const state = { user: null as { id: number; username: string; displayName: string } | null, sessionId: null as string | null,
+  const state = { touchParameters:false, user: null as { id: number; username: string; displayName: string } | null, sessionId: null as string | null,
     failLogin: false, locks: 0, logins: 0, executes:0, mode:"PERSONAL_FIRST" as "PERSONAL_FIRST"|"DEVICE_FIRST"|"FIXED", deviceDefault:4 as number|null, personal:{} as Record<string,number|null>, personalExecution:{} as Record<string,string>,deviceExecution:"MANUAL",stationId:1,deviceFontSize:"medium",devicePagePolicy:{mode:"INHERIT",pageSize:null} as {mode:string;pageSize:number|null},resultCount:1,deviceRefresh:{mode:"PERSONAL_FIRST",seconds:null} as {mode:string;seconds:number|null},personalRefresh:{} as Record<string,number|null>,deviceFullscreen:{mode:"PERSONAL_FIRST",enabled:null} as {mode:string;enabled:boolean|null},personalFullscreen:{} as Record<string,boolean|null>,idleSeconds:180,required:false,expireHierarchy:false,pending: null as (() => void) | null, delay: false, hierarchyRequests:[] as {path:string;csrf:string|null;authorization:string|null}[] };
   const refresh=()=>{const personal=state.personalRefresh[state.user?.username??""]??null,device=state.deviceRefresh;return {personal,device,fixed:device.mode==="FIXED",seconds:device.mode==="FIXED"?device.seconds:device.mode==="DEVICE_FIRST"?device.seconds??personal??0:personal??device.seconds??0};};
   const fullscreen=()=>{const personal=state.personalFullscreen[state.user?.username??""]??null,device=state.deviceFullscreen;return {personal,device,fixed:device.mode==="FIXED",enabled:device.mode==="FIXED"?device.enabled:device.mode==="DEVICE_FIRST"?device.enabled??personal??false:personal??device.enabled??false};};
@@ -30,7 +30,7 @@ async function setup(page: Page, hierarchy=false, defaultsEnabled=false) {
     else if(path==="/queries/default"){
       const input=route.request().postDataJSON();state.personal[state.user!.username]=input.queryId;state.personalExecution[state.user!.username]=input.executionMode??"MANUAL";body={status:"OK",personalQueryId:input.queryId,personalExecutionMode:state.personalExecution[state.user!.username]};
     }
-    else if (path === "/queries/4"||path==="/queries/5") body = { parameters: [{ name: "WARD", label: "病區", dataType: "STRING", isRequired: state.required, optionMode: "NONE" }] };
+    else if (path === "/queries/4"||path==="/queries/5") body = { parameters: [{ name: "WARD", label: "病區", dataType: "STRING", isRequired: state.required, optionMode: "NONE" },...(state.touchParameters?[{name:"NUM",label:"筆數",dataType:"NUMBER",isRequired:false,optionMode:"NONE"},{name:"DAY",label:"查詢日期",dataType:"DATE",isRequired:false,optionMode:"NONE"},{name:"AT",label:"查詢時間",dataType:"DATETIME",isRequired:false,optionMode:"NONE"}]:[])] };
     else if (hierarchy && path.startsWith("/queries/4/hierarchy/")) {
       const actor=state.user?.username,child=path.endsWith("/navigate")||path.endsWith("/refresh")&&state.hierarchyRequests.some(r=>r.path.endsWith("/navigate"));
       state.hierarchyRequests.push({path,csrf:route.request().headers()["x-workstation-csrf"]??null,authorization:route.request().headers().authorization??null});
@@ -503,4 +503,43 @@ test("PIN font and refresh preferences align horizontally and wrap without overf
  const hierarchy=page.getByRole("navigation",{name:"查詢層級操作"});
  await expect(hierarchy.locator(".query-refresh-field")).toHaveCSS("flex-direction","row");
  await expect(hierarchy.getByLabel("多層查詢刷新頻率")).toBeVisible();
+});
+
+
+test("PIN touch inputs provide appropriate keyboards and calendar without persisting values",async({page})=>{
+ await page.setViewportSize({width:780,height:1000});
+ const state=await setup(page,true,true);state.touchParameters=true;
+ await login(page);await page.getByLabel("查詢",{exact:true}).selectOption("4");
+ const text=page.getByLabel("病區",{exact:true});await text.click();
+ const keyboard=page.getByRole("group",{name:"觸控鍵盤：病區"});
+ await keyboard.getByRole("button",{name:"A",exact:true}).click();
+ await keyboard.getByRole("button",{name:"數字／符號",exact:true}).click();
+ await keyboard.getByRole("button",{name:"1",exact:true}).click();
+ await expect(text).toHaveValue("A1");
+ await keyboard.getByRole("button",{name:"退格",exact:true}).click();await expect(text).toHaveValue("A");
+ await keyboard.getByRole("button",{name:"完成",exact:true}).click();await expect(keyboard).toHaveCount(0);
+ await page.getByLabel("筆數",{exact:true}).click();
+ const number=page.getByRole("group",{name:"觸控鍵盤：筆數"});
+ await expect(number.getByRole("button",{name:"英文字母"})).toHaveCount(0);
+ await number.getByRole("button",{name:"1",exact:true}).click();await number.getByRole("button",{name:"2",exact:true}).click();
+ await expect(page.getByLabel("筆數",{exact:true})).toHaveValue("12");
+ await page.getByRole("button",{name:"日期選擇：查詢日期",exact:true}).click();
+ await expect(number).toHaveCount(0);
+ const calendar=page.getByRole("group",{name:"觸控日曆：查詢日期"});
+ await calendar.getByLabel("選擇年份").selectOption("2026");await calendar.getByLabel("選擇月份").selectOption("12");
+ await calendar.getByRole("button",{name:"2026-12-04",exact:true}).click();
+ await expect(page.getByLabel("查詢日期",{exact:true})).toHaveValue("2026-12-04");
+ await page.getByRole("button",{name:"日期選擇：查詢時間",exact:true}).click();
+ const dt=page.getByRole("group",{name:"觸控日曆：查詢時間"});
+ await dt.getByLabel("選擇年份").selectOption("2026");await dt.getByLabel("選擇月份").selectOption("12");
+ await dt.getByRole("button",{name:"2026-12-04",exact:true}).click();await dt.getByLabel("選擇時間").fill("09:30");
+ await dt.getByRole("button",{name:"完成",exact:true}).click();await expect(page.getByLabel("查詢時間",{exact:true})).toHaveValue("2026-12-04T09:30");
+ await page.getByRole("button",{name:"開啟多層分頁查詢",exact:true}).click();
+ await page.getByLabel("本層搜尋",{exact:true}).click();
+ const search=page.getByRole("group",{name:"觸控鍵盤：本層搜尋"});
+ await search.getByRole("button",{name:"B",exact:true}).click();await expect(page.getByLabel("本層搜尋",{exact:true})).toHaveValue("B");
+ await page.getByRole("button",{name:"鎖定工作站並切換人員"}).click();
+ await expect(page.getByLabel("PIN",{exact:true})).toBeVisible();await expect(search).toHaveCount(0);
+ await login(page,"B");await page.getByLabel("查詢",{exact:true}).selectOption("4");await expect(page.getByLabel("病區",{exact:true})).toHaveValue("");
+ await expect(page.getByLabel("查詢日期",{exact:true})).toHaveValue("");
 });
