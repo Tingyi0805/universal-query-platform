@@ -6,6 +6,7 @@ import { createWorkstationQueryRouter } from "./workstationQuery.routes.js";
 import { workstationSessions } from "./workstationSession.repository.js";
 import {workstationQueryDefaults,type QueryDefaults} from "./workstationQueryDefaults.js";
 import {defaultRefresh,resolveRefresh} from "./workstationRefreshPolicy.js";
+import {defaultFullscreen,resolveFullscreen} from "./workstationFullscreenPolicy.js";
 import { credentialCookie, sessionCookie } from "./workstationCookies.js";
 import { createQueryDelivery, defaultQueryDeliveryDependencies, QueryDeliveryError } from "../queryDefinition/queryDelivery.js";
 import { defaultQueryRuntimeDependencies } from "../queryDefinition/queryRuntime.routes.js";
@@ -42,6 +43,7 @@ async function fixture(run: (f: { state: { active: boolean; phase: string; succe
     }, completeAuditFailure: async () => { state.failures++; },
   },undefined,{...hierarchyRouteDependencies,store:hierarchy.deps.store,service:hierarchy.pinService},{...workstationQueryDefaults,
     read:async()=>structuredClone(state.prefs),readDevice:async()=>structuredClone(state.prefs.device),
+    saveFullscreen:async(_station,user,enabled,validate)=>{await validate({} as never);if(state.prefs.device.fullscreenPolicy?.mode==="FIXED")throw new QueryDeliveryError("PIN_FULLSCREEN_FIXED",403);assert.equal(user,8);state.prefs.personalFullscreen=enabled;return resolveFullscreen(state.prefs.device.fullscreenPolicy??defaultFullscreen,enabled);},
     saveRefresh:async(_station,user,seconds,validate)=>{await validate({} as never);if(state.prefs.device.refreshPolicy?.mode==="FIXED")throw new QueryDeliveryError("PIN_REFRESH_FIXED",403);assert.equal(user,8);state.prefs.personalRefresh=seconds;await validate({} as never);return resolveRefresh(state.prefs.device.refreshPolicy??defaultRefresh,seconds);},
     savePersonal:async(userId,queryId,validate,executionMode)=>{await validate({} as never);state.prefs.personalQueryId=queryId;state.prefs.personalExecutionMode=executionMode;state.writes.push(userId);await validate({} as never);}
   }));
@@ -127,4 +129,13 @@ test("PIN refresh preference is session-owned and fixed device prevents personal
  assert.equal((await (await f.request("/")).json()).defaults.refresh.personal,60);
  f.state.prefs.device.refreshPolicy={mode:"FIXED",seconds:120};assert.equal((await f.request("/refresh","PUT",undefined,{seconds:30})).status,403);
  assert.equal((await (await f.request("/")).json()).defaults.refresh.seconds,120);
+}));
+
+test("fullscreen preference is session-owned and fixed device prevents override",()=>fixture(async f=>{
+ assert.equal((await f.request("/fullscreen","PUT","",{enabled:true})).status,401);
+ assert.equal((await f.request("/fullscreen","PUT",undefined,{enabled:1})).status,400);
+ assert.equal((await f.request("/fullscreen","PUT",undefined,{enabled:true,userId:99})).status,400);
+ const saved=await f.request("/fullscreen","PUT",undefined,{enabled:true});assert.equal(saved.status,200);assert.equal((await saved.json()).fullscreen.enabled,true);
+ f.state.prefs.device.fullscreenPolicy={mode:"FIXED",enabled:false};assert.equal((await f.request("/fullscreen","PUT",undefined,{enabled:true})).status,403);
+ assert.equal((await (await f.request("/")).json()).defaults.fullscreen.enabled,false);
 }));

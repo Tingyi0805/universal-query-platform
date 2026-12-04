@@ -5,6 +5,7 @@ import {deviceIdleSecondsSchema,readDeviceIdleOverride,writeDeviceIdleOverride} 
 import {devicePagePolicySchema,inheritPagePolicy,readDevicePagePolicy,writeDevicePagePolicy,type DevicePagePolicy} from "./workstationPagePolicy.js";
 
 import {deviceRefreshSchema,defaultRefresh,resolveRefresh,readDeviceRefresh,readPersonalRefresh,writeDeviceRefresh,writePersonalRefresh,type DeviceRefresh,type RefreshSeconds} from "./workstationRefreshPolicy.js";
+import {deviceFullscreenSchema,defaultFullscreen,resolveFullscreen,readDeviceFullscreen,readPersonalFullscreen,writeDeviceFullscreen,writePersonalFullscreen,type DeviceFullscreen,type FullscreenValue} from "./workstationFullscreenPolicy.js";
 export const defaultModes=["PERSONAL_FIRST","DEVICE_FIRST","FIXED"] as const;
 export type DefaultMode=typeof defaultModes[number];
 export const executionModes=["MANUAL","EXECUTE","HIERARCHY"] as const;
@@ -16,8 +17,8 @@ const font=(value:unknown):FontSize=>{
  if(!fontSizes.includes(value as FontSize))throw Error("PIN_DEFAULTS_FONT_SIZE_INVALID");
  return value as FontSize;
 };
-export type DeviceDefault={mode:DefaultMode;queryId:number|null;revision:number;executionMode?:ExecutionMode;fontSize?:FontSize;idleSeconds?:number|null;pagePolicy?:DevicePagePolicy;refreshPolicy?:DeviceRefresh};
-export type QueryDefaults={available:boolean;device:DeviceDefault;personalQueryId:number|null;personalExecutionMode?:ExecutionMode;personalRefresh?:RefreshSeconds|null};
+export type DeviceDefault={mode:DefaultMode;queryId:number|null;revision:number;executionMode?:ExecutionMode;fontSize?:FontSize;idleSeconds?:number|null;pagePolicy?:DevicePagePolicy;refreshPolicy?:DeviceRefresh;fullscreenPolicy?:DeviceFullscreen};
+export type QueryDefaults={available:boolean;device:DeviceDefault;personalQueryId:number|null;personalExecutionMode?:ExecutionMode;personalRefresh?:RefreshSeconds|null;personalFullscreen?:FullscreenValue|null};
 const execution=(value:unknown):ExecutionMode=>{
  if(value===undefined||value===null)return "MANUAL";
  if(!executionModes.includes(value as ExecutionMode))throw Error("PIN_DEFAULTS_EXECUTION_MODE_INVALID");
@@ -36,7 +37,7 @@ export function resolveQueryDefault(prefs:QueryDefaults,eligibleIds:number[]){
  const defaultQueryId=fromDevice?device:personal;
  const personalExecutionMode=personal===null?"MANUAL":execution(prefs.personalExecutionMode);
  return {available:prefs.available,mode:prefs.device.mode,personalQueryId:personal,personalExecutionMode,
-  refresh:resolveRefresh(prefs.device.refreshPolicy??defaultRefresh,prefs.personalRefresh??null),deviceFontSize:font(prefs.device.fontSize),devicePagePolicy:devicePagePolicySchema.parse(prefs.device.pagePolicy??inheritPagePolicy),defaultQueryId,defaultExecutionMode:defaultQueryId===null?"MANUAL":fromDevice?execution(prefs.device.executionMode):personalExecutionMode};
+  fullscreen:resolveFullscreen(prefs.device.fullscreenPolicy??defaultFullscreen,prefs.personalFullscreen??null),refresh:resolveRefresh(prefs.device.refreshPolicy??defaultRefresh,prefs.personalRefresh??null),deviceFontSize:font(prefs.device.fontSize),devicePagePolicy:devicePagePolicySchema.parse(prefs.device.pagePolicy??inheritPagePolicy),defaultQueryId,defaultExecutionMode:defaultQueryId===null?"MANUAL":fromDevice?execution(prefs.device.executionMode):personalExecutionMode};
 }
 export function assertFixedQueryDefault(device:DeviceDefault,queryId:number){
  if(device.mode==="FIXED"&&device.queryId!==queryId)throw new QueryDeliveryError("PIN_FIXED_QUERY_REQUIRED",403);
@@ -60,13 +61,13 @@ function deviceRow(row:any):DeviceDefault{
 async function readDevice(workstationId:number,tx?:sql.Transaction):Promise<DeviceDefault>{
  if(!await ready(tx))return emptyDevice();
  return {...deviceRow((await (await request(tx)).input("station",sql.BigInt,workstationId).query(
-  "SELECT CASE WHEN q.IsPublished=1 AND q.IsActive=1 AND q.IsArchived=0 AND q.ShowInPortal=1 THEN d.QueryDefinitionId ELSE NULL END AS QueryDefinitionId,d.PreferenceMode,d.Revision,d.ExecutionMode,d.FontSize FROM uqp.WorkstationPinQueryDefault d LEFT JOIN uqp.QueryDefinition q ON q.Id=d.QueryDefinitionId WHERE d.WorkstationId=@station")).recordset[0]),pagePolicy:await readDevicePagePolicy(await request(tx),workstationId),refreshPolicy:await readDeviceRefresh(await request(tx),workstationId)};
+  "SELECT CASE WHEN q.IsPublished=1 AND q.IsActive=1 AND q.IsArchived=0 AND q.ShowInPortal=1 THEN d.QueryDefinitionId ELSE NULL END AS QueryDefinitionId,d.PreferenceMode,d.Revision,d.ExecutionMode,d.FontSize FROM uqp.WorkstationPinQueryDefault d LEFT JOIN uqp.QueryDefinition q ON q.Id=d.QueryDefinitionId WHERE d.WorkstationId=@station")).recordset[0]),pagePolicy:await readDevicePagePolicy(await request(tx),workstationId),refreshPolicy:await readDeviceRefresh(await request(tx),workstationId),fullscreenPolicy:await readDeviceFullscreen(await request(tx),workstationId)};
 }
 async function read(workstationId:number,userId:number,tx?:sql.Transaction):Promise<QueryDefaults>{
  if(!await ready(tx))return emptyQueryDefaults();
  const rows=(await (await request(tx)).input("station",sql.BigInt,workstationId).input("user",sql.BigInt,userId).query(
   "SELECT QueryDefinitionId,PreferenceMode,Revision,ExecutionMode,FontSize FROM uqp.WorkstationPinQueryDefault WHERE WorkstationId=@station; SELECT QueryDefinitionId,ExecutionMode FROM uqp.UserPinQueryDefault WHERE UserId=@user;")).recordsets as unknown as any[][];
- return {available:true,device:{...deviceRow(rows[0]?.[0]),pagePolicy:await readDevicePagePolicy(await request(tx),workstationId),refreshPolicy:await readDeviceRefresh(await request(tx),workstationId)},personalQueryId:id(rows[1]?.[0]?.QueryDefinitionId),personalExecutionMode:execution(rows[1]?.[0]?.ExecutionMode),personalRefresh:await readPersonalRefresh(await request(tx),userId)};
+ return {available:true,device:{...deviceRow(rows[0]?.[0]),pagePolicy:await readDevicePagePolicy(await request(tx),workstationId),refreshPolicy:await readDeviceRefresh(await request(tx),workstationId),fullscreenPolicy:await readDeviceFullscreen(await request(tx),workstationId)},personalQueryId:id(rows[1]?.[0]?.QueryDefinitionId),personalExecutionMode:execution(rows[1]?.[0]?.ExecutionMode),personalRefresh:await readPersonalRefresh(await request(tx),userId),personalFullscreen:await readPersonalFullscreen(await request(tx),userId)};
 }
 async function transaction<T>(work:(tx:sql.Transaction)=>Promise<T>):Promise<T>{
  const tx=new sql.Transaction(await pool());await tx.begin(sql.ISOLATION_LEVEL.SERIALIZABLE);
@@ -96,6 +97,16 @@ async function saveRefresh(workstationId:number,userId:number,seconds:RefreshSec
   return resolveRefresh(device,seconds);
  });
 }
+async function saveFullscreen(workstationId:number,userId:number,enabled:FullscreenValue|null,validate:(tx:sql.Transaction)=>Promise<void>){
+ return transaction(async tx=>{
+  await requireSchema(tx);await validate(tx);
+  const device=await readDeviceFullscreen(await request(tx),workstationId);
+  if(device.mode==="FIXED")throw new QueryDeliveryError("PIN_FULLSCREEN_FIXED",403);
+  await writePersonalFullscreen(await request(tx),userId,enabled);
+  await validate(tx);
+  return resolveFullscreen(device,enabled);
+ });
+}
 async function requireAdmin(actor:number,tx?:sql.Transaction){
  const result=await (await request(tx)).input("actor",sql.BigInt,actor).query(`
  SELECT u.Id FROM uqp.AppUser u WHERE u.Id=@actor AND u.IsActive=1 AND EXISTS(
@@ -114,7 +125,7 @@ async function adminRead(workstationId:number,actor:number){
  const queries=(sets[1]??[]).map(q=>({id:id(q.Id)!,code:String(q.Code),name:String(q.Name)}));
  return {available:true,device:{...await readDevice(workstationId),idleSeconds:await readDeviceIdleOverride(await request(),workstationId)},queries};
 }
-async function adminSave(workstationId:number,actor:number,input:{mode:DefaultMode;queryId:number|null;expectedRevision:number;executionMode?:ExecutionMode;fontSize?:FontSize;idleSeconds?:number|null;pagePolicy?:DevicePagePolicy;refreshPolicy?:DeviceRefresh}){
+async function adminSave(workstationId:number,actor:number,input:{mode:DefaultMode;queryId:number|null;expectedRevision:number;executionMode?:ExecutionMode;fontSize?:FontSize;idleSeconds?:number|null;pagePolicy?:DevicePagePolicy;refreshPolicy?:DeviceRefresh;fullscreenPolicy?:DeviceFullscreen}){
  return transaction(async tx=>{
   await requireSchema(tx);
   await (await request(tx)).query(`DECLARE @lock INT;
@@ -138,6 +149,8 @@ async function adminSave(workstationId:number,actor:number,input:{mode:DefaultMo
   const pagePolicy=devicePagePolicySchema.parse(input.pagePolicy??previousPagePolicy);
   const previousRefreshPolicy=before.refreshPolicy??defaultRefresh;
   const refreshPolicy=deviceRefreshSchema.parse(input.refreshPolicy??previousRefreshPolicy);
+  const previousFullscreenPolicy=before.fullscreenPolicy??defaultFullscreen;
+  const fullscreenPolicy=deviceFullscreenSchema.parse(input.fullscreenPolicy??previousFullscreenPolicy);
   const next=before.revision+1,executionMode=input.queryId===null?"MANUAL":execution(input.executionMode),fontSize=font(input.fontSize??before.fontSize);
   await (await request(tx)).input("station",sql.BigInt,workstationId).input("query",sql.BigInt,input.queryId)
    .input("mode",sql.NVarChar(20),input.mode).input("revision",sql.Int,next).input("execution",sql.NVarChar(16),executionMode).input("font",sql.NVarChar(16),fontSize).query(`
@@ -147,12 +160,13 @@ async function adminSave(workstationId:number,actor:number,input:{mode:DefaultMo
   if(idleSeconds!==previousIdle)await writeDeviceIdleOverride(await request(tx),workstationId,idleSeconds);
   if(JSON.stringify(pagePolicy)!==JSON.stringify(previousPagePolicy))await writeDevicePagePolicy(await request(tx),workstationId,pagePolicy);
   if(JSON.stringify(refreshPolicy)!==JSON.stringify(previousRefreshPolicy))await writeDeviceRefresh(await request(tx),workstationId,refreshPolicy);
-  await (await request(tx)).input("actor",sql.BigInt,actor).input("details",sql.NVarChar(sql.MAX),JSON.stringify({workstationId,...input,executionMode,fontSize,idleSeconds,previousIdle,pagePolicy,previousPagePolicy,refreshPolicy,previousRefreshPolicy,revision:next})).query(`
+  if(JSON.stringify(fullscreenPolicy)!==JSON.stringify(previousFullscreenPolicy))await writeDeviceFullscreen(await request(tx),workstationId,fullscreenPolicy);
+  await (await request(tx)).input("actor",sql.BigInt,actor).input("details",sql.NVarChar(sql.MAX),JSON.stringify({workstationId,...input,executionMode,fontSize,idleSeconds,previousIdle,pagePolicy,previousPagePolicy,refreshPolicy,previousRefreshPolicy,fullscreenPolicy,previousFullscreenPolicy,revision:next})).query(`
    INSERT INTO uqp.AuditLog(EventType,EventCategory,IsImportant,UserId,Status,ParametersJson,CompletedAtUtc)
    VALUES(N'WORKSTATION_QUERY_DEFAULT_UPDATED',N'SECURITY',1,@actor,N'SUCCESS',@details,SYSUTCDATETIME());`);
-  return {mode:input.mode,queryId:input.queryId,revision:next,executionMode,fontSize,idleSeconds,pagePolicy,refreshPolicy};
+  return {mode:input.mode,queryId:input.queryId,revision:next,executionMode,fontSize,idleSeconds,pagePolicy,refreshPolicy,fullscreenPolicy};
  });
 }
-return {read,readDevice,savePersonal,saveRefresh,adminRead,adminSave};
+return {read,readDevice,savePersonal,saveRefresh,saveFullscreen,adminRead,adminSave};
 }
 export const workstationQueryDefaults=createWorkstationQueryDefaults();

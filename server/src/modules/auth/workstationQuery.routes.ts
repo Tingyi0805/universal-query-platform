@@ -1,6 +1,7 @@
 import { Router, type Request } from "express";
 import type sql from "mssql";
 import {z} from "zod";
+import {fullscreenValueSchema} from "./workstationFullscreenPolicy.js";
 import {refreshSecondsSchema} from "./workstationRefreshPolicy.js";
 import {workstationQueryDefaults,emptyQueryDefaults,resolveQueryDefault,assertFixedQueryDefault,executionModes} from "./workstationQueryDefaults.js";
 import { QueryDeliveryError, type RuntimeIdentity } from "../queryDefinition/queryDelivery.js";
@@ -101,6 +102,20 @@ export function createWorkstationQueryRouter(sessions = workstationSessions,
       };
       const refresh=await preferences.saveRefresh(actor.workstationId,actor.userId,parsed.data.seconds,check);
       await check();res.json({refresh});
+    }catch(error){next(error);}
+  });
+  router.put("/fullscreen",async(req,res,next)=>{
+    try{
+      const parsed=z.object({enabled:fullscreenValueSchema.nullable()}).strict().safeParse(req.body);
+      if(!parsed.success){res.status(400).json({error:{code:"VALIDATION_ERROR"}});return;}
+      if(!preferences){res.status(503).json({error:{code:"PIN_DEFAULTS_SCHEMA_REQUIRED"}});return;}
+      const actor=await readActor(req);
+      const check=async(tx?:sql.Transaction)=>{
+        const live=await readActor(req,tx);
+        if(live.sessionId!==actor.sessionId||live.workstationId!==actor.workstationId||live.userId!==actor.userId||live.generation!==actor.generation||live.tokenVersion!==actor.tokenVersion||live.pinVersion!==actor.pinVersion||live.credentialVersion!==actor.credentialVersion)throw new QueryDeliveryError("PIN_SESSION_INVALID",401);
+      };
+      const fullscreen=await preferences.saveFullscreen(actor.workstationId,actor.userId,parsed.data.enabled,check);
+      await check();res.json({fullscreen});
     }catch(error){next(error);}
   });
   // Reuse the existing runtime's metadata, fixed options, QueryDelivery engine,

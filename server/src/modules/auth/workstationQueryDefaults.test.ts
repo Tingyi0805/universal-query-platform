@@ -53,3 +53,11 @@ test("refresh preference distinguishes manual zero from inherited null",()=>{
  assert.equal(deviceRefreshSchema.safeParse({mode:"FIXED",seconds:null}).success,false);
  assert.equal(deviceRefreshSchema.safeParse({mode:"DEFAULT",seconds:1}).success,false);
 });
+
+import {deviceFullscreenSchema,resolveFullscreen} from "./workstationFullscreenPolicy.js";
+test("fullscreen policy preserves explicit false and fixed device preference",()=>{
+ assert.equal(resolveFullscreen({mode:"PERSONAL_FIRST",enabled:true},false).enabled,false);
+ assert.equal(resolveFullscreen({mode:"DEVICE_FIRST",enabled:null},true).enabled,true);
+ assert.equal(resolveFullscreen({mode:"FIXED",enabled:false},true).enabled,false);
+ assert.equal(deviceFullscreenSchema.safeParse({mode:"FIXED",enabled:null}).success,false);
+});

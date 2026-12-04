@@ -1,8 +1,9 @@
 import { test, expect, type Page } from "@playwright/test";
 async function setup(page: Page, hierarchy=false, defaultsEnabled=false) {
   const state = { user: null as { id: number; username: string; displayName: string } | null, sessionId: null as string | null,
-    failLogin: false, locks: 0, logins: 0, executes:0, mode:"PERSONAL_FIRST" as "PERSONAL_FIRST"|"DEVICE_FIRST"|"FIXED", deviceDefault:4 as number|null, personal:{} as Record<string,number|null>, personalExecution:{} as Record<string,string>,deviceExecution:"MANUAL",stationId:1,deviceFontSize:"medium",devicePagePolicy:{mode:"INHERIT",pageSize:null} as {mode:string;pageSize:number|null},resultCount:1,deviceRefresh:{mode:"PERSONAL_FIRST",seconds:null} as {mode:string;seconds:number|null},personalRefresh:{} as Record<string,number|null>,idleSeconds:180,required:false,expireHierarchy:false,pending: null as (() => void) | null, delay: false, hierarchyRequests:[] as {path:string;csrf:string|null;authorization:string|null}[] };
+    failLogin: false, locks: 0, logins: 0, executes:0, mode:"PERSONAL_FIRST" as "PERSONAL_FIRST"|"DEVICE_FIRST"|"FIXED", deviceDefault:4 as number|null, personal:{} as Record<string,number|null>, personalExecution:{} as Record<string,string>,deviceExecution:"MANUAL",stationId:1,deviceFontSize:"medium",devicePagePolicy:{mode:"INHERIT",pageSize:null} as {mode:string;pageSize:number|null},resultCount:1,deviceRefresh:{mode:"PERSONAL_FIRST",seconds:null} as {mode:string;seconds:number|null},personalRefresh:{} as Record<string,number|null>,deviceFullscreen:{mode:"PERSONAL_FIRST",enabled:null} as {mode:string;enabled:boolean|null},personalFullscreen:{} as Record<string,boolean|null>,idleSeconds:180,required:false,expireHierarchy:false,pending: null as (() => void) | null, delay: false, hierarchyRequests:[] as {path:string;csrf:string|null;authorization:string|null}[] };
   const refresh=()=>{const personal=state.personalRefresh[state.user?.username??""]??null,device=state.deviceRefresh;return {personal,device,fixed:device.mode==="FIXED",seconds:device.mode==="FIXED"?device.seconds:device.mode==="DEVICE_FIRST"?device.seconds??personal??0:personal??device.seconds??0};};
+  const fullscreen=()=>{const personal=state.personalFullscreen[state.user?.username??""]??null,device=state.deviceFullscreen;return {personal,device,fixed:device.mode==="FIXED",enabled:device.mode==="FIXED"?device.enabled:device.mode==="DEVICE_FIRST"?device.enabled??personal??false:personal??device.enabled??false};};
   await page.route("**/api/workstations/current/**", async route => {
     const path = new URL(route.request().url()).pathname.split("/current")[1]!;
     let body: unknown = {};
@@ -22,8 +23,9 @@ async function setup(page: Page, hierarchy=false, defaultsEnabled=false) {
       const personalQueryId=state.personal[state.user?.username??""]??null;
       const available=queries.filter(q=>state.mode!=="FIXED"||q.id===state.deviceDefault);
       const useDevice=state.mode==="FIXED"||(state.mode==="DEVICE_FIRST"?state.deviceDefault!==null:personalQueryId===null);
-      body={queries:available,workstationId:state.stationId,...(defaultsEnabled?{defaults:{available:true,deviceFontSize:state.deviceFontSize,devicePagePolicy:state.devicePagePolicy,refresh:refresh(),mode:state.mode,personalQueryId,personalExecutionMode:state.personalExecution[state.user?.username??""]??"MANUAL",defaultExecutionMode:useDevice?state.deviceExecution:state.personalExecution[state.user?.username??""]??"MANUAL",defaultQueryId:state.mode==="FIXED"?state.deviceDefault:state.mode==="DEVICE_FIRST"?state.deviceDefault??personalQueryId:personalQueryId??state.deviceDefault}}:{})};
+      body={queries:available,workstationId:state.stationId,...(defaultsEnabled?{defaults:{available:true,deviceFontSize:state.deviceFontSize,devicePagePolicy:state.devicePagePolicy,refresh:refresh(),fullscreen:fullscreen(),mode:state.mode,personalQueryId,personalExecutionMode:state.personalExecution[state.user?.username??""]??"MANUAL",defaultExecutionMode:useDevice?state.deviceExecution:state.personalExecution[state.user?.username??""]??"MANUAL",defaultQueryId:state.mode==="FIXED"?state.deviceDefault:state.mode==="DEVICE_FIRST"?state.deviceDefault??personalQueryId:personalQueryId??state.deviceDefault}}:{})};
     }
+    else if(path==="/queries/fullscreen"){state.personalFullscreen[state.user!.username]=route.request().postDataJSON().enabled;body={fullscreen:fullscreen()};}
     else if(path==="/queries/refresh"){state.personalRefresh[state.user!.username]=route.request().postDataJSON().seconds;body={refresh:refresh()};}
     else if(path==="/queries/default"){
       const input=route.request().postDataJSON();state.personal[state.user!.username]=input.queryId;state.personalExecution[state.user!.username]=input.executionMode??"MANUAL";body={status:"OK",personalQueryId:input.queryId,personalExecutionMode:state.personalExecution[state.user!.username]};
@@ -436,4 +438,24 @@ test("PIN manual refresh of current hierarchy does not recreate root context",as
  await page.getByRole("button",{name:"重新整理本層",exact:true}).click();await expect(page.getByText("A-DETAIL-ONLY",{exact:true})).toBeVisible();
  expect(state.hierarchyRequests.filter(r=>r.path.endsWith("/refresh"))).toHaveLength(1);
  expect(state.hierarchyRequests.filter(r=>r.path.endsWith("/contexts"))).toHaveLength(1);
+});
+
+test("device fullscreen expands ordinary and hierarchy view, lock clears expanded layout",async({page})=>{
+ const state=await setup(page,true,true);state.deviceFullscreen={mode:"FIXED",enabled:true};await login(page);await query(page);
+ await expect(page.locator(".workstation-pin-expanded")).toHaveCount(1);
+ await expect(page.getByLabel("個人預設顯示模式")).toBeDisabled();
+ await page.getByRole("button",{name:"開啟多層分頁查詢",exact:true}).click();
+ const layer=page.getByRole("region",{name:"多層資料查詢"});
+ await expect(layer.getByRole("button",{name:"瀏覽器全螢幕"})).toBeVisible();
+ await layer.getByRole("button",{name:"鎖定工作站並切換人員"}).click();
+ await expect(page.getByLabel("PIN",{exact:true})).toBeVisible();await expect(page.locator(".workstation-pin-expanded")).toHaveCount(0);
+ await login(page,"B");await expect(page.locator(".workstation-pin-expanded")).toHaveCount(1);
+});
+test("personal fullscreen is saved for the current user only",async({page})=>{
+ const state=await setup(page,false,true);await login(page);
+ await page.getByLabel("個人預設顯示模式").selectOption("true");
+ await expect(page.locator(".workstation-pin-expanded")).toHaveCount(1);expect(state.personalFullscreen.A).toBe(true);
+ await page.getByRole("button",{name:"鎖定／切換使用者"}).click();await login(page,"B");
+ await expect(page.locator(".workstation-pin-expanded")).toHaveCount(0);
+ await expect(page.getByLabel("個人預設顯示模式")).toHaveValue("inherit");
 });

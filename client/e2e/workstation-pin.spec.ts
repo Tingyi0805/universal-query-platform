@@ -23,7 +23,7 @@ async function stations(page: Page, ready = true) {
     writes: [] as { path: string; method: string; body: any }[],
     retired: false,
     failGrants: false,
-    defaultMode:"PERSONAL_FIRST",defaultQuery:null as number|null,defaultRevision:0,defaultExecution:"MANUAL",defaultFont:"medium",defaultIdle:null as number|null,defaultPagePolicy:{mode:"INHERIT",pageSize:null} as {mode:string;pageSize:number|null},defaultRefresh:{mode:"PERSONAL_FIRST",seconds:null} as {mode:string;seconds:number|null},
+    defaultMode:"PERSONAL_FIRST",defaultQuery:null as number|null,defaultRevision:0,defaultExecution:"MANUAL",defaultFont:"medium",defaultIdle:null as number|null,defaultPagePolicy:{mode:"INHERIT",pageSize:null} as {mode:string;pageSize:number|null},defaultRefresh:{mode:"PERSONAL_FIRST",seconds:null} as {mode:string;seconds:number|null},defaultFullscreen:{mode:"PERSONAL_FIRST",enabled:null} as {mode:string;enabled:boolean|null},
   };
   await auth(page);
   await page.route(
@@ -36,11 +36,11 @@ async function stations(page: Page, ready = true) {
         const body = r.postDataJSON();
         state.writes.push({ path, method: r.method(), body });
         if (path.endsWith("/retire")) state.retired = true;
-        if(path.endsWith("/pin-query-default")){state.defaultMode=body.mode;state.defaultQuery=body.queryId;state.defaultExecution=body.executionMode;state.defaultFont=body.fontSize;state.defaultIdle=body.idleSeconds;state.defaultPagePolicy=body.pagePolicy;state.defaultRefresh=body.refreshPolicy;state.defaultRevision++;await route.fulfill({json:{status:"OK",device:{mode:state.defaultMode,queryId:state.defaultQuery,revision:state.defaultRevision,executionMode:state.defaultExecution,fontSize:state.defaultFont,idleSeconds:state.defaultIdle,pagePolicy:state.defaultPagePolicy,refreshPolicy:state.defaultRefresh}}});return;}
+        if(path.endsWith("/pin-query-default")){state.defaultMode=body.mode;state.defaultQuery=body.queryId;state.defaultExecution=body.executionMode;state.defaultFont=body.fontSize;state.defaultIdle=body.idleSeconds;state.defaultPagePolicy=body.pagePolicy;state.defaultRefresh=body.refreshPolicy;state.defaultFullscreen=body.fullscreenPolicy;state.defaultRevision++;await route.fulfill({json:{status:"OK",device:{mode:state.defaultMode,queryId:state.defaultQuery,revision:state.defaultRevision,executionMode:state.defaultExecution,fontSize:state.defaultFont,idleSeconds:state.defaultIdle,pagePolicy:state.defaultPagePolicy,refreshPolicy:state.defaultRefresh,fullscreenPolicy:state.defaultFullscreen}}});return;}
         await route.fulfill({ json: { status: "OK" } });
         return;
       }
-      if(path.endsWith("/pin-query-default")){await route.fulfill({json:{available:true,device:{mode:state.defaultMode,queryId:state.defaultQuery,revision:state.defaultRevision,executionMode:state.defaultExecution,fontSize:state.defaultFont,idleSeconds:state.defaultIdle,pagePolicy:state.defaultPagePolicy,refreshPolicy:state.defaultRefresh},queries:[{id:4,code:"ROOMS",name:"測試查詢"}]}});return;}
+      if(path.endsWith("/pin-query-default")){await route.fulfill({json:{available:true,device:{mode:state.defaultMode,queryId:state.defaultQuery,revision:state.defaultRevision,executionMode:state.defaultExecution,fontSize:state.defaultFont,idleSeconds:state.defaultIdle,pagePolicy:state.defaultPagePolicy,refreshPolicy:state.defaultRefresh,fullscreenPolicy:state.defaultFullscreen},queries:[{id:4,code:"ROOMS",name:"測試查詢"}]}});return;}
       if (path === "/api/admin/workstation-management") {
         await route.fulfill({
           json: {
@@ -374,9 +374,11 @@ test("administrator saves device default and mode without rotating credential",a
  await panel.getByLabel("裝置每頁顯示筆數").fill("15");
  await panel.getByLabel("刷新優先順序").selectOption("FIXED");
  await panel.getByLabel("裝置刷新頻率").selectOption("60");
+ await panel.getByLabel("全螢幕優先順序").selectOption("FIXED");
+ await panel.getByLabel("裝置預設顯示模式").selectOption("true");
  await panel.getByRole("button",{name:"儲存裝置預設"}).click();
  await expect(panel.getByRole("status")).toContainText("無須重新配對");
- expect(state.writes).toEqual([{path:"/api/admin/shared-workstations/1/pin-query-default",method:"PUT",body:{mode:"FIXED",queryId:4,executionMode:"HIERARCHY",fontSize:"extra-large",idleSeconds:null,pagePolicy:{mode:"FIXED",pageSize:15},refreshPolicy:{mode:"FIXED",seconds:60},expectedRevision:0}}]);
+ expect(state.writes).toEqual([{path:"/api/admin/shared-workstations/1/pin-query-default",method:"PUT",body:{mode:"FIXED",queryId:4,executionMode:"HIERARCHY",fontSize:"extra-large",idleSeconds:null,pagePolicy:{mode:"FIXED",pageSize:15},refreshPolicy:{mode:"FIXED",seconds:60},fullscreenPolicy:{mode:"FIXED",enabled:true},expectedRevision:0}}]);
  expect(state.defaultExecution).toBe("HIERARCHY");
  expect(state.defaultFont).toBe("extra-large");
  expect(state.defaultPagePolicy).toEqual({mode:"FIXED",pageSize:15});

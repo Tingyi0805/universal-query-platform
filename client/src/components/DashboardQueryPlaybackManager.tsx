@@ -189,7 +189,7 @@ export function DashboardQueryPlaybackManager({ dashboardId, accessToken, active
     <button id="uqp-query-preflight" type="button" disabled={busy || !mode} onClick={() => void check()}>執行啟用前檢查</button>
     {preflight && <div role="status"><p>來源：{preflight.sourceCount}/8；待轉換：{preflight.pendingCount}。{preflight.ready ? "後端預檢通過，啟用與核發仍會重新驗證。" : "後端預檢未通過，禁止啟用。"}</p>
       <ul>{preflight.checks.map(item => <li key={item.name}>{labels[item.name] ?? "安全檢查"}：{result(item)}</li>)}{preflight.queries.map(item => <li key={item.sourceKey}>{item.sourceKey} Query ACL／必要參數／遮蔽與稽核：{result(item)}</li>)}{preflight.delegators.map(item => <li key={item.deviceId}>裝置 {item.deviceId} 委派者／工作站／Query ACL：{result(item)}</li>)}</ul></div>}
-    {!canManagePlayback && <p role="status">Dashboard 與 CHART 的播放啟停由管理者授權。</p>}
+    {!canManagePlayback && <p role="status">Dashboard 的播放啟停由管理者授權。</p>}
     <button type="button" disabled={!canManagePlayback || busy || !canActivate || mode?.mode === "QUERY_ONLY"} onClick={() => void change(true)}>核准播放</button>
     <button type="button" disabled={!canManagePlayback || busy || mode?.mode !== "QUERY_ONLY"} onClick={() => void change(false)}>停止播放</button>
     <p>裝置名稱、IP 限制與到期時間為後端已儲存設定。下方版本化管理區顯示已儲存工作站關聯；即時有效性仍以預檢與核發時的後端委派驗證為準。</p>

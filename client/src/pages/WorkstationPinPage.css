@@ -36,3 +36,8 @@
 .workstation-result-pagination { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; margin-bottom:12px; }
 .workstation-pin .workstation-result-pagination label { flex-direction:row; align-items:center; flex-wrap:wrap; }
 .workstation-pin[data-font-size] .workstation-result-pagination :is(label,select,button,span) { font-size:var(--hierarchy-text); }
+
+/* Full viewport layout is available without the browser's fullscreen permission. */
+.workstation-pin-expanded,.workstation-pin:fullscreen { position:fixed; inset:0; z-index:1000; width:100%; max-width:none; height:100%; overflow:auto; box-sizing:border-box; margin:0; background:var(--surface,#fff); }
+.workstation-pin-fullscreen-controls,.workstation-fullscreen-controls { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.workstation-pin .workstation-fullscreen-controls label { flex-direction:row; align-items:center; flex-wrap:wrap; }
