@@ -17,9 +17,37 @@ export function parsePinSessionPolicy(rows:readonly {SettingValue?:unknown}[]):P
  try{return pinSessionPolicySchema.parse(JSON.parse(rows[0].SettingValue));}
  catch{throw Error("PIN_SESSION_POLICY_INVALID");}
 }
-export async function readPinSessionPolicy(request:sql.Request):Promise<PinSessionPolicy>{
+export const deviceIdleSecondsSchema=z.number().int().min(60).max(900).nullable();
+function deviceIdleKey(workstationId:number){
+ if(!Number.isSafeInteger(workstationId)||workstationId<1)throw Error("PIN_DEVICE_IDLE_INVALID");
+ return "WORKSTATION_PIN_IDLE_SECONDS:"+workstationId;
+}
+export async function readDeviceIdleOverride(request:sql.Request,workstationId:number):Promise<number|null>{
+ const rows=(await request.input("stationPolicyKey",sql.NVarChar(100),deviceIdleKey(workstationId))
+  .query("SELECT SettingValue FROM uqp.SystemSetting WITH(HOLDLOCK) WHERE SettingKey=@stationPolicyKey")).recordset;
+ if(!rows.length)return null;
+ if(rows.length!==1||typeof rows[0]?.SettingValue!=="string"||!/^\d{2,3}$/.test(rows[0].SettingValue))throw Error("PIN_DEVICE_IDLE_INVALID");
+ try{return deviceIdleSecondsSchema.parse(Number(rows[0].SettingValue));}catch{throw Error("PIN_DEVICE_IDLE_INVALID");}
+}
+export async function writeDeviceIdleOverride(request:sql.Request,workstationId:number,value:number|null){
+ const idle=deviceIdleSecondsSchema.parse(value);
+ await request.input("stationPolicyKey",sql.NVarChar(100),deviceIdleKey(workstationId))
+  .input("stationPolicyValue",sql.NVarChar(1000),idle===null?null:String(idle)).input("station",sql.BigInt,workstationId).query(`
+   IF @stationPolicyValue IS NULL DELETE FROM uqp.SystemSetting WHERE SettingKey=@stationPolicyKey;
+   ELSE BEGIN
+    UPDATE uqp.SystemSetting SET SettingValue=@stationPolicyValue,UpdatedAtUtc=SYSUTCDATETIME() WHERE SettingKey=@stationPolicyKey;
+    IF @@ROWCOUNT=0 INSERT uqp.SystemSetting(SettingKey,SettingValue,Description)
+      VALUES(@stationPolicyKey,@stationPolicyValue,N'工作站個別 PIN 閒置時間（秒）');
+   END;
+   UPDATE uqp.SharedWorkstationSession SET RevokedAtUtc=SYSUTCDATETIME()
+    WHERE WorkstationId=@station AND AuthMethod=N'PIN' AND RevokedAtUtc IS NULL;`);
+}
+export async function readPinSessionPolicy(request:sql.Request,workstationId?:number):Promise<PinSessionPolicy>{
  const rows=(await request.query("SELECT SettingValue FROM uqp.SystemSetting WITH(HOLDLOCK) WHERE SettingKey=N'WORKSTATION_PIN_SESSION_POLICY'")).recordset;
- return parsePinSessionPolicy(rows);
+ const global=parsePinSessionPolicy(rows);
+ if(workstationId===undefined)return global;
+ const override=await readDeviceIdleOverride(request,workstationId);
+ return {...global,idleSeconds:Math.min(override??global.idleSeconds,global.absoluteSeconds)};
 }
 export async function getPinSessionPolicy(){
  const pool=await getPlatformDbPool();if(!pool)throw Error("PLATFORM_DB_NOT_CONFIGURED");

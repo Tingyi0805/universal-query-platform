@@ -69,7 +69,7 @@ export function createWorkstationSessions(deps = defaults) {
       : `missing:${createHash("sha256").update(username.trim().normalize("NFKC").toLowerCase()).digest("hex")}`;
   }
   async function expire(binding: WorkstationBinding, tx: sql.Transaction): Promise<number[]> {
-    const policy=await readPinSessionPolicy(await request(tx));
+    const policy=await readPinSessionPolicy(await request(tx),binding.workstationId);
     const result = await (await request(tx)).input("id", sql.BigInt, binding.workstationId).input("idleSeconds", sql.Int, policy.idleSeconds).query(`
       UPDATE uqp.SharedWorkstationSession SET RevokedAtUtc=SYSUTCDATETIME()
         OUTPUT INSERTED.UserId
@@ -81,7 +81,7 @@ export function createWorkstationSessions(deps = defaults) {
     user: { Id: number; TokenVersion: number; PinVersion: number }, tx: sql.Transaction) {
     const parsed = parseOpaqueToken(token);
     if (!parsed) throw new Error("PIN_SESSION_INVALID");
-    const policy=await readPinSessionPolicy(await request(tx));
+    const policy=await readPinSessionPolicy(await request(tx),binding.workstationId);
     await (await request(tx)).input("id", sql.UniqueIdentifier, parsed.id).input("workstationId", sql.BigInt, binding.workstationId)
       .input("userId", sql.BigInt, user.Id).input("hash", sql.VarBinary(32), pinSessionHash(token, credentialValue, binding.credentialVersion, binding.generation))
       .input("tokenVersion", sql.Int, user.TokenVersion).input("pinVersion", sql.Int, user.PinVersion)
@@ -99,7 +99,7 @@ export function createWorkstationSessions(deps = defaults) {
     if (!parsed) return null;
     const binding = await credential(credentialValue, tx);
     if (!binding) return null;
-    const policy=await readPinSessionPolicy(await request(tx));
+    const policy=await readPinSessionPolicy(await request(tx),binding.workstationId);
     const result = await (await request(tx)).input("id", sql.UniqueIdentifier, parsed.id)
       .input("workstationId", sql.BigInt, binding.workstationId).input("idleSeconds", sql.Int, policy.idleSeconds).query(`
       SELECT s.SessionSecretHash,s.UserId,s.TokenVersion,s.PinVersion,u.Username,u.DisplayName

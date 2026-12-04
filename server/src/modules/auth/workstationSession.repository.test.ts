@@ -7,11 +7,12 @@ import { hashDeviceSecret } from "./workstationCredential.service.js";
 const credential = `12345678-1234-4234-8234-123456789abc.${Buffer.alloc(32, 7).toString("base64url")}`;
 const token = `12345678-1234-4234-8234-123456789abd.${Buffer.alloc(32, 8).toString("base64url")}`;
 function fixture() {
-  const state = { enabled: true, calls: 0, version: 1, generation: "9007199254740993", active: true, tokenVersion: 2, missing: false, accountId: "8",policy: null as null|{idleSeconds:number;absoluteSeconds:number}, inputs:[] as {key:string;value:unknown}[] };
+  const state = { enabled: true, calls: 0, version: 1, generation: "9007199254740993", active: true, tokenVersion: 2, missing: false, accountId: "8",policy: null as null|{idleSeconds:number;absoluteSeconds:number}, deviceIdle:null as number|null,inputs:[] as {key:string;value:unknown}[] };
   const tx = {} as sql.Transaction;
   const request = () => {
     const req = { input: (key:string,_type:unknown,value:unknown) => {state.inputs.push({key,value});return req;}, query: async (text: string) => {
       state.calls++;
+      if(text.includes("SettingKey=@stationPolicyKey"))return {recordset:state.deviceIdle===null?[]:[{SettingValue:String(state.deviceIdle)}]};
       if(text.includes("FROM uqp.SystemSetting"))return {recordset:state.policy?[{SettingValue:JSON.stringify(state.policy)}]:[]};
       return { recordset: state.missing ? [] : text.includes("AS AccountId") ? [{ AccountId: state.accountId }] : text.includes("c.SecretHash")
         ? [{ Id: 7, CredentialVersion: state.version, Generation: state.generation, SecretHash: hashDeviceSecret(credential.split(".")[1]!) }]
@@ -65,4 +66,12 @@ test("configured session idle and absolute seconds flow to SQL and invalid polic
  assert.ok(f.state.inputs.some(i=>i.key==="absoluteSeconds"&&i.value===3600));
  f.state.policy={idleSeconds:9999,absoluteSeconds:3600};
  await assert.rejects(f.sessions.read(token,credential,f.tx),/PIN_SESSION_POLICY_INVALID/);
+});
+
+test("verified workstation idle override applies to session read and expiry, capped by absolute time",async()=>{
+ const f=fixture();f.state.policy={idleSeconds:180,absoluteSeconds:300};f.state.deviceIdle=600;
+ const actor=await f.sessions.read(token,credential,f.tx);assert.equal(actor?.idleSeconds,300);
+ assert.ok(f.state.inputs.some(i=>i.key==="stationPolicyKey"&&i.value==="WORKSTATION_PIN_IDLE_SECONDS:7"));
+ f.state.deviceIdle=120;assert.equal((await f.sessions.read(token,credential,f.tx))?.idleSeconds,120);
+ f.state.deviceIdle=999;await assert.rejects(f.sessions.read(token,credential,f.tx),/PIN_DEVICE_IDLE_INVALID/);
 });

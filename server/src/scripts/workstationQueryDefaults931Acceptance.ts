@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {randomBytes} from "node:crypto";
 import {readFile} from "node:fs/promises";
 import {createWorkstationQueryDefaults,resolveQueryDefault} from "../modules/auth/workstationQueryDefaults.js";
+import {readPinSessionPolicy} from "../modules/auth/workstationSessionPolicy.repository.js";
 
 export async function verify931(admin:sql.ConnectionPool,config:sql.config,machine:string){
  if(process.env.UQP_D1_SCOPE!=="DISPOSABLE_ONLY"||!/^uqp-d1-[a-f0-9]{12}$/.test(machine)||machine!==process.env.UQP_D1_CONTAINER_NAME||
@@ -25,6 +26,9 @@ export async function verify931(admin:sql.ConnectionPool,config:sql.config,machi
     CREATE TABLE uqp.UserRole(UserId bigint NOT NULL,RoleId bigint NOT NULL,PRIMARY KEY(UserId,RoleId));
     CREATE TABLE uqp.SharedWorkstation(Id bigint NOT NULL PRIMARY KEY,PurposeCode nvarchar(20) NOT NULL,RetiredAtUtc datetime2 NULL,SwitchVersion bigint NOT NULL,CredentialVersion int NOT NULL);
     CREATE TABLE uqp.QueryDefinition(Id bigint NOT NULL PRIMARY KEY,Code nvarchar(100) NOT NULL,Name nvarchar(200) NOT NULL,IsPublished bit NOT NULL,IsActive bit NOT NULL,IsArchived bit NOT NULL,ShowInPortal bit NOT NULL);
+    CREATE TABLE uqp.SystemSetting(SettingKey nvarchar(100) NOT NULL PRIMARY KEY,SettingValue nvarchar(1000),Description nvarchar(1000),UpdatedAtUtc datetime2);
+    CREATE TABLE uqp.SharedWorkstationSession(Id bigint NOT NULL PRIMARY KEY,WorkstationId bigint NOT NULL,AuthMethod nvarchar(20),RevokedAtUtc datetime2 NULL);
+    INSERT uqp.SharedWorkstationSession VALUES(1,10,N'PIN',NULL),(2,11,N'PIN',NULL);
     CREATE TABLE uqp.AuditLog(Id bigint IDENTITY PRIMARY KEY,EventType nvarchar(50),EventCategory nvarchar(20),IsImportant bit,UserId bigint,Status nvarchar(20),ParametersJson nvarchar(max),CompletedAtUtc datetime2);
     INSERT uqp.AppUser VALUES(1,1),(2,1),(3,1);
     INSERT uqp.Role VALUES(1,N'SYSTEM_ADMIN',1);
@@ -56,7 +60,11 @@ export async function verify931(admin:sql.ConnectionPool,config:sql.config,machi
   await assert.rejects(prefs.adminSave(10,2,{mode:"FIXED",queryId:4,expectedRevision:0}),/WORKSTATION_PIN_ADMIN_REQUIRED/);
   await assert.rejects(prefs.adminSave(10,1,{mode:"FIXED",queryId:6,expectedRevision:0}),/PIN_DEFAULTS_QUERY_INVALID/);
   assert.deepEqual((await prefs.adminRead(10,1)).queries.map(q=>q.id).sort(),[4,5]);
-  await prefs.adminSave(10,1,{mode:"PERSONAL_FIRST",queryId:4,expectedRevision:0,executionMode:"EXECUTE",fontSize:"extra-large"});
+  await prefs.adminSave(10,1,{mode:"PERSONAL_FIRST",queryId:4,expectedRevision:0,executionMode:"EXECUTE",fontSize:"extra-large",idleSeconds:300});
+  assert.equal((await prefs.adminRead(10,1)).device.idleSeconds,300);
+  assert.equal((await readPinSessionPolicy(db.request(),10)).idleSeconds,300);
+  assert.equal((await readPinSessionPolicy(db.request(),11)).idleSeconds,180);
+  assert.deepEqual((await query("SELECT Id FROM uqp.SharedWorkstationSession WHERE RevokedAtUtc IS NOT NULL")).recordset.map(r=>Number(r.Id)),[1]);
   await prefs.savePersonal(2,5,async()=>{},"HIERARCHY");
   assert.equal(resolveQueryDefault(await prefs.read(10,2),[4,5]).defaultExecutionMode,"HIERARCHY");
   assert.equal(resolveQueryDefault(await prefs.read(10,3),[4,5]).defaultExecutionMode,"EXECUTE");
@@ -70,7 +78,8 @@ export async function verify931(admin:sql.ConnectionPool,config:sql.config,machi
   assert.equal(resolveQueryDefault(await prefs.read(11,2),[4,5]).defaultQueryId,5);
   assert.equal(resolveQueryDefault(await prefs.read(10,3),[4,5]).defaultQueryId,4);
   await assert.rejects(prefs.adminSave(10,1,{mode:"FIXED",queryId:4,expectedRevision:0}),/PIN_DEFAULTS_REVISION_STALE/);
-  await prefs.adminSave(10,1,{mode:"FIXED",queryId:4,expectedRevision:1});
+  await prefs.adminSave(10,1,{mode:"FIXED",queryId:4,expectedRevision:1,idleSeconds:null});
+  assert.equal((await readPinSessionPolicy(db.request(),10)).idleSeconds,180);
   assert.equal((await prefs.readDevice(10)).fontSize,"extra-large");
   assert.equal(resolveQueryDefault(await prefs.read(10,2),[5]).defaultQueryId,null);
   await db.request().batch(ddl);assert.equal((await prefs.read(10,2)).personalQueryId,5);

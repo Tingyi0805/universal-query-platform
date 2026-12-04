@@ -3,25 +3,29 @@ import {apiRequest} from "../api/client";
 import {executionModes,queryExecutionLabels,type QueryExecutionMode} from "../security/workstationQueryExecution";
 import {QueryFontSizeSelect,type QueryFontSize} from "../queryHierarchy/QueryHierarchyWorkspace";
 type Mode="PERSONAL_FIRST"|"DEVICE_FIRST"|"FIXED";
-type Settings={available:boolean;device:{mode:Mode;queryId:number|null;revision:number;executionMode?:QueryExecutionMode;fontSize?:QueryFontSize};queries:{id:number;code:string;name:string}[]};
+type Settings={available:boolean;device:{mode:Mode;queryId:number|null;revision:number;executionMode?:QueryExecutionMode;fontSize?:QueryFontSize;idleSeconds?:number|null};queries:{id:number;code:string;name:string}[]};
 export function WorkstationQueryDefaultsPanel({id,accessToken}:{id:number;accessToken:string|null}){
  const [data,setData]=useState<Settings|null>(null),[mode,setMode]=useState<Mode>("PERSONAL_FIRST"),[query,setQuery]=useState(""),[busy,setBusy]=useState(false),[message,setMessage]=useState(""),[executionMode,setExecutionMode]=useState<QueryExecutionMode>("MANUAL");
  const [fontSize,setFontSize]=useState<QueryFontSize>("medium");
+ const [idleSeconds,setIdleSeconds]=useState("");
+ const validIdle=idleSeconds===""||(Number.isInteger(Number(idleSeconds))&&Number(idleSeconds)>=60&&Number(idleSeconds)<=900);
  const epoch=useRef(0);const url="/admin/shared-workstations/"+id+"/pin-query-default";
  useEffect(()=>{
   const seq=++epoch.current,controller=new AbortController();setData(null);setBusy(false);setMessage("");
   void apiRequest<Settings>(url,{signal:controller.signal},accessToken).then(next=>{
-   if(seq!==epoch.current)return;setData(next);if(next.available){setMode(next.device.mode);setQuery(next.device.queryId===null?"":String(next.device.queryId));setExecutionMode(next.device.executionMode??"MANUAL");setFontSize(next.device.fontSize??"medium");}
+   if(seq!==epoch.current)return;setData(next);if(next.available){setMode(next.device.mode);setQuery(next.device.queryId===null?"":String(next.device.queryId));setExecutionMode(next.device.executionMode??"MANUAL");setFontSize(next.device.fontSize??"medium");setIdleSeconds(next.device.idleSeconds==null?"":String(next.device.idleSeconds));}
   }).catch(()=>{if(seq===epoch.current)setMessage("無法讀取裝置預設查詢。");});
   return()=>{epoch.current++;controller.abort();};
  },[url,accessToken]);
  async function save(){
-  if(!data?.available||busy||(mode==="FIXED"&&!query))return;
+  if(!data?.available||busy||!validIdle||(mode==="FIXED"&&!query))return;
+  const idle=idleSeconds===""?null:Number(idleSeconds),idleChanged=idle!==(data.device.idleSeconds??null);
+  if(idleChanged&&!window.confirm("調整閒置鎖定時間會鎖定此工作站的 PIN 登入，不會清除配對及 PIN。確定儲存？"))return;
   if(mode==="FIXED"&&!window.confirm("固定查詢後，此工作站將不能切換其他查詢；未授權人員仍無法查詢。確定儲存？"))return;
   const seq=epoch.current;setBusy(true);setMessage("");
   try{
-   const response=await apiRequest<{device:Settings["device"]}>(url,{method:"PUT",body:JSON.stringify({mode,queryId:query?Number(query):null,executionMode:query?executionMode:"MANUAL",fontSize,expectedRevision:data.device.revision})},accessToken);
-   if(seq===epoch.current){setData(old=>old?{...old,device:response.device}:old);setMessage("已儲存，無須重新配對；下次登入套用。");}
+   const response=await apiRequest<{device:Settings["device"]}>(url,{method:"PUT",body:JSON.stringify({mode,queryId:query?Number(query):null,executionMode:query?executionMode:"MANUAL",fontSize,idleSeconds:idle,expectedRevision:data.device.revision})},accessToken);
+   if(seq===epoch.current){setData(old=>old?{...old,device:response.device}:old);setMessage(idleChanged?"已儲存，此工作站舊 PIN Session 已撤銷；重新登入套用。":"已儲存，無須重新配對；下次登入套用。");}
   }catch{if(seq===epoch.current)setMessage("儲存失敗，請重新選擇工作站並確認設定。");}
   finally{if(seq===epoch.current)setBusy(false);}
  }
@@ -35,8 +39,10 @@ export function WorkstationQueryDefaultsPanel({id,accessToken}:{id:number;access
    <label htmlFor={`station-default-execution-${id}`}>裝置預設執行方式</label><select id={`station-default-execution-${id}`} value={executionMode} disabled={busy||!query} onChange={e=>setExecutionMode(e.target.value as QueryExecutionMode)}>{executionModes.map(value=><option key={value} value={value}>{queryExecutionLabels[value]}</option>)}</select>
    <QueryFontSizeSelect ariaLabel="裝置預設字體大小" value={fontSize} onChange={setFontSize}/>
    <p className="field-hint">裝置字體獨立於查詢設定。首次使用採裝置預設；瀏覽器記住上次選擇，管理者變更字體預設後下次登入套用新值。</p>
+   <label htmlFor={`station-idle-seconds-${id}`}>裝置閒置鎖定（秒）</label><input id={`station-idle-seconds-${id}`} type="number" min={60} max={900} step={1} value={idleSeconds} placeholder="沿用全系統設定" disabled={busy} onChange={e=>setIdleSeconds(e.target.value)}/>
+   <p className="field-hint">留白沿用 PIN 安全設定；可輸入 60～900 秒，仍受全系統登入總有效期限限制。</p>
    <p className="field-hint">依上述優先順序選擇查詢及執行方式；登入後仍須通過 PIN 唯讀核准與帳號權限，缺少必要查詢條件時改為手動執行。</p>
-   <button type="button" className="primary-button" disabled={busy||(mode==="FIXED"&&!query)} onClick={()=>void save()}>儲存裝置預設</button>
+   <button type="button" className="primary-button" disabled={busy||!validIdle||(mode==="FIXED"&&!query)} onClick={()=>void save()}>儲存裝置預設</button>
    <p role="status">{message}</p>
   </>}
  </section>;
