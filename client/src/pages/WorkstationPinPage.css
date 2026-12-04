@@ -32,3 +32,7 @@
 .workstation-pin[data-font-size] .workstation-results :is(table, th, td, p),
 .workstation-pin[data-font-size] .hierarchy-launcher > button { font-size: var(--hierarchy-text); }
 .workstation-pin .workstation-results { min-width: 0; }
+
+.workstation-result-pagination { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; margin-bottom:12px; }
+.workstation-pin .workstation-result-pagination label { flex-direction:row; align-items:center; flex-wrap:wrap; }
+.workstation-pin[data-font-size] .workstation-result-pagination :is(label,select,button,span) { font-size:var(--hierarchy-text); }

@@ -1,7 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 async function setup(page: Page, hierarchy=false, defaultsEnabled=false) {
   const state = { user: null as { id: number; username: string; displayName: string } | null, sessionId: null as string | null,
-    failLogin: false, locks: 0, logins: 0, executes:0, mode:"PERSONAL_FIRST" as "PERSONAL_FIRST"|"DEVICE_FIRST"|"FIXED", deviceDefault:4 as number|null, personal:{} as Record<string,number|null>, personalExecution:{} as Record<string,string>,deviceExecution:"MANUAL",stationId:1,deviceFontSize:"medium",required:false,expireHierarchy:false,pending: null as (() => void) | null, delay: false, hierarchyRequests:[] as {path:string;csrf:string|null;authorization:string|null}[] };
+    failLogin: false, locks: 0, logins: 0, executes:0, mode:"PERSONAL_FIRST" as "PERSONAL_FIRST"|"DEVICE_FIRST"|"FIXED", deviceDefault:4 as number|null, personal:{} as Record<string,number|null>, personalExecution:{} as Record<string,string>,deviceExecution:"MANUAL",stationId:1,deviceFontSize:"medium",resultCount:1,required:false,expireHierarchy:false,pending: null as (() => void) | null, delay: false, hierarchyRequests:[] as {path:string;csrf:string|null;authorization:string|null}[] };
   await page.route("**/api/workstations/current/**", async route => {
     const path = new URL(route.request().url()).pathname.split("/current")[1]!;
     let body: unknown = {};
@@ -41,7 +41,7 @@ async function setup(page: Page, hierarchy=false, defaultsEnabled=false) {
     else if (path === "/queries/4/execute") {
       state.executes++;const actor = state.user?.username;
       if (state.delay) await new Promise<void>(resolve => { state.pending = resolve; });
-      body = { result: { columns: [{ name: "ROOM" }], rows: [{ ROOM: `${actor}-ROOM-ONLY` }], truncated: false } };
+      body = { result: { columns: [{ name: "ROOM" }], rows: Array.from({length:state.resultCount},(_,i)=>({ROOM:i===0?`${actor}-ROOM-ONLY`:`${actor}-ROW-${i+1}`})), truncated: false } };
     } else { await route.fulfill({ status: 404, json: { error: { code: "NOT_FOUND" } } }); return; }
     await route.fulfill({ status: 200, json: body }).catch(() => {});
   });
@@ -360,4 +360,22 @@ test("device font default, browser persistence, admin change and station separat
  await expect(font).toHaveValue("large");
  const stored=await page.evaluate(()=>Object.entries(localStorage));
  expect(stored.every(([key,value])=>/^uqp\.workstation\.font\.\d+$/.test(key)&&Object.keys(JSON.parse(value)).sort().join(",")==="baseline,value")).toBe(true);
+});
+
+test("PIN ordinary query pages the delivered bounded result without another execution",async({page})=>{
+ const state=await setup(page);state.resultCount=43;await login(page);await query(page);
+ const table=page.locator(".workstation-results tbody"),nav=page.getByRole("navigation",{name:"一般查詢分頁"});
+ await expect(table.locator("tr")).toHaveCount(20);
+ await expect(nav.getByText("共 43 筆")).toBeVisible();
+ await nav.getByRole("button",{name:"下一頁"}).click();
+ await expect(table.getByText("A-ROW-21",{exact:true})).toBeVisible();
+ await nav.getByRole("button",{name:"下一頁"}).click();
+ await expect(table.locator("tr")).toHaveCount(3);
+ await expect(nav.getByRole("button",{name:"下一頁"})).toBeDisabled();
+ await nav.getByLabel("一般查詢每頁筆數").selectOption("10");
+ await expect(table.locator("tr")).toHaveCount(10);
+ await expect(table.getByText("A-ROOM-ONLY",{exact:true})).toBeVisible();
+ expect(state.executes).toBe(1);
+ await page.getByRole("button",{name:"鎖定／切換使用者"}).click();
+ await expect(table).toHaveCount(0);
 });

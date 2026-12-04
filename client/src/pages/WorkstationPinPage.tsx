@@ -57,6 +57,7 @@ export function WorkstationPinPage() {
   const [personalMode,setPersonalMode]=useState<QueryExecutionMode>("MANUAL"),[autoIntent,setAutoIntent]=useState<AutoIntent|null>(null);
   const consumedAuto=useRef<string|null>(null);
   const [parameters, setParameters] = useState<Parameter[]>([]), [values, setValues] = useState<Record<string, string>>({});
+  const [resultPage,setResultPage]=useState(1),[resultPageSize,setResultPageSize]=useState(20);
   const [result, setResult] = useState<Result | null>(null), [message, setMessage] = useState("正在確認工作站…"), [busy, setBusy] = useState(false);
   const current = useRef<Session | null>(null), fence = useRef(new WorkstationIdentity()), alive = useRef(true), operation = useRef(false);
   const queryFence = useRef(new WorkstationIdentity()), selection = useRef(0);
@@ -64,6 +65,7 @@ export function WorkstationPinPage() {
   const lastActivity = useRef(Date.now()), lastTouch = useRef(0), channel = useRef<BroadcastChannel | null>(null);
   const updateSession = (value: Session | null) => { current.current = value; setSession(value); };
   function clear() {
+    setResultPage(1);setResultPageSize(20);
     window.dispatchEvent(new Event("uqp-hierarchy-close"));
     bootEpoch.current++;rosterFence.current.clear();setRoster(null);setRosterSearch("");
     fence.current.clear(); queryFence.current.clear(); selection.current++; updateSession(null); setUsername(""); setPin(""); setCredential("");
@@ -231,7 +233,7 @@ export function WorkstationPinPage() {
     event?.preventDefault(); if (operation.current || !current.current?.user || !queryReady) return;
     setAutoIntent(null);
     window.dispatchEvent(new Event("uqp-hierarchy-close"));
-    operation.current = true; setBusy(true); setResult(null); setMessage("");
+    operation.current = true; setBusy(true); setResultPage(1); setResult(null); setMessage("");
     const state = current.current,selected=selection.current;
     try {
       const data = await fence.current.run(signal => apiRequest<{ result: Result }>(`${base}/queries/${queryId}/execute`, {
@@ -247,6 +249,8 @@ export function WorkstationPinPage() {
     consumedAuto.current=autoIntent.sessionId;
     setAutoIntent(null);void execute();
   },[canAuto,autoIntent]);
+  const totalResultPages=Math.max(1,Math.ceil((result?.rows.length??0)/resultPageSize));
+  const shownResultPage=Math.min(resultPage,totalResultPages);
   return <main className="page-shell workstation-pin" data-font-size={session?.user?queryFontSize:undefined} onPointerDown={activity} onKeyDown={activity}>
     <h1>PIN 共用工作站</h1>
     {stationLabel&&<p className="workstation-label">{stationLabel}</p>}
@@ -267,7 +271,7 @@ export function WorkstationPinPage() {
       {queryId && <div className="workstation-query-toolbar"><QueryFontSizeSelect ariaLabel="一般查詢字體大小" value={queryFontSize} onChange={changeQueryFont}/></div>}
       {queryId && <form className="workstation-query-form" onSubmit={execute}>{parameters.map(p => <label key={p.name}>{p.label || p.name}<input value={values[p.name] ?? ""} required={p.isRequired} type={p.dataType === "DATE" ? "date" : p.dataType === "NUMBER" ? "number" : "text"} onChange={e => {setAutoIntent(null);setValues(old => ({ ...old, [p.name]: e.target.value }));}} /></label>)}<button disabled={busy||!queryReady} type="submit">{busy ? "查詢中…" : "執行查詢"}</button></form>}
       {queryId && queryReady && session.sessionId && <QueryHierarchyLauncher key={`${session.sessionId}:${queryId}`} queryId={Number(queryId)} values={values} accessToken={null} pinSession={{sessionId:session.sessionId,csrfToken:session.csrfToken}} fontSize={queryFontSize} onFontSizeChange={changeQueryFont} disabled={busy} autoOpen={canAuto&&autoIntent?.mode==="HIERARCHY"} onAutoUnavailable={()=>{setAutoIntent(null);setMessage("預設多層分頁查詢目前不可使用，請選擇其他已授權的查詢或手動執行。");}} onLock={()=>void lock()} onStart={()=>{setAutoIntent(null);setResult(null);setMessage("");}}/>}
-      {result && <div className="workstation-results"><table><thead><tr>{result.columns.map(c => <th key={c.name}>{c.name}</th>)}</tr></thead><tbody>{result.rows.map((row, i) => <tr key={i}>{result.columns.map(c => <td key={c.name}>{row[c.name] == null ? "" : String(row[c.name])}</td>)}</tr>)}</tbody></table>{result.truncated && <p>結果已截斷，請縮小查詢範圍。</p>}</div>}
+      {result && <div className="workstation-results"><nav className="workstation-result-pagination" aria-label="一般查詢分頁"><label>每頁筆數<select aria-label="一般查詢每頁筆數" value={resultPageSize} onChange={e=>{setResultPageSize(Number(e.target.value));setResultPage(1);}}>{[10,20,50,100].map(n=><option key={n} value={n}>{n}</option>)}</select></label><span>共 {result.rows.length.toLocaleString()} 筆{result.truncated?"（已達查詢上限）":""}</span><button type="button" className="secondary-button" disabled={shownResultPage<=1} onClick={()=>setResultPage(shownResultPage-1)}>上一頁</button><span>第 {shownResultPage} / {totalResultPages} 頁</span><button type="button" className="secondary-button" disabled={shownResultPage>=totalResultPages} onClick={()=>setResultPage(shownResultPage+1)}>下一頁</button></nav><table><thead><tr>{result.columns.map(c => <th key={c.name}>{c.name}</th>)}</tr></thead><tbody>{result.rows.slice((shownResultPage-1)*resultPageSize,shownResultPage*resultPageSize).map((row, i) => <tr key={i}>{result.columns.map(c => <td key={c.name}>{row[c.name] == null ? "" : String(row[c.name])}</td>)}</tr>)}</tbody></table>{result.truncated && <p>結果已截斷，請縮小查詢範圍。</p>}</div>}
     </> : <>
       {session?.csrfToken&&<section className="workstation-roster" aria-label="選擇登入人員"><h2>選擇登入人員</h2><form className="workstation-roster-search" onSubmit={e=>{e.preventDefault();void loadRoster(rosterSearch,1).catch(()=>{});}}><label>搜尋員工<input value={rosterSearch} maxLength={80} onChange={e=>setRosterSearch(e.target.value)}/></label><button className="secondary-button" type="submit" disabled={busy}>搜尋</button></form>{roster&&<><div className="workstation-roster-grid">{roster.users.map(u=><button className="secondary-button" type="button" key={u.username} aria-pressed={username===u.username} disabled={busy} onClick={()=>{setUsername(u.username);setPin("");}}>{u.displayName}</button>)}</div>{!roster.users.length&&<p>沒有可使用 PIN 的授權人員；請確認個人 PIN 及工作站授權。</p>}<nav className="touch-actions" aria-label="員工名單分頁"><button className="secondary-button" disabled={busy||roster.page<=1} onClick={()=>void loadRoster(rosterSearch,roster.page-1).catch(()=>{})}>上一頁</button><span>第 {roster.page} 頁</span><button className="secondary-button" disabled={busy||!roster.hasNext} onClick={()=>void loadRoster(rosterSearch,roster.page+1).catch(()=>{})}>下一頁</button></nav></>}</section>}
       <form onSubmit={submit} autoComplete="off"><label>已選擇帳號<input aria-label="帳號" autoComplete="off" readOnly value={roster?.users.find(u=>u.username===username)?.displayName??""} /></label>
