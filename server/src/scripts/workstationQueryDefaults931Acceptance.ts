@@ -62,8 +62,11 @@ export async function verify931(admin:sql.ConnectionPool,config:sql.config,machi
   await assert.rejects(prefs.adminSave(10,2,{mode:"FIXED",queryId:4,expectedRevision:0}),/WORKSTATION_PIN_ADMIN_REQUIRED/);
   await assert.rejects(prefs.adminSave(10,1,{mode:"FIXED",queryId:6,expectedRevision:0}),/PIN_DEFAULTS_QUERY_INVALID/);
   assert.deepEqual((await prefs.adminRead(10,1)).queries.map(q=>q.id).sort(),[4,5]);
-  await prefs.adminSave(10,1,{mode:"PERSONAL_FIRST",queryId:4,expectedRevision:0,executionMode:"EXECUTE",fontSize:"extra-large",idleSeconds:300});
+  await prefs.adminSave(10,1,{mode:"PERSONAL_FIRST",queryId:4,expectedRevision:0,executionMode:"EXECUTE",fontSize:"extra-large",idleSeconds:300,pagePolicy:{mode:"FIXED",pageSize:15}});
   assert.equal((await prefs.adminRead(10,1)).device.idleSeconds,300);
+  assert.deepEqual((await prefs.adminRead(10,1)).device.pagePolicy,{mode:"FIXED",pageSize:15});
+  assert.deepEqual((await prefs.readDevice(11)).pagePolicy,{mode:"INHERIT",pageSize:null});
+  assert.deepEqual(resolveQueryDefault(await prefs.read(10,2),[4,5]).devicePagePolicy,{mode:"FIXED",pageSize:15});
   assert.equal((await readPinSessionPolicy(db.request(),10)).idleSeconds,300);
   assert.equal((await readPinSessionPolicy(db.request(),11)).idleSeconds,180);
   assert.deepEqual((await query("SELECT Id FROM uqp.SharedWorkstationSession WHERE RevokedAtUtc IS NOT NULL")).recordset.map(r=>Number(r.Id)),[1]);
@@ -80,7 +83,9 @@ export async function verify931(admin:sql.ConnectionPool,config:sql.config,machi
   assert.equal(resolveQueryDefault(await prefs.read(11,2),[4,5]).defaultQueryId,5);
   assert.equal(resolveQueryDefault(await prefs.read(10,3),[4,5]).defaultQueryId,4);
   await assert.rejects(prefs.adminSave(10,1,{mode:"FIXED",queryId:4,expectedRevision:0}),/PIN_DEFAULTS_REVISION_STALE/);
-  await prefs.adminSave(10,1,{mode:"FIXED",queryId:4,expectedRevision:1,idleSeconds:null});
+  await prefs.adminSave(10,1,{mode:"FIXED",queryId:4,expectedRevision:1,idleSeconds:null,pagePolicy:{mode:"INHERIT",pageSize:null}});
+  assert.deepEqual((await prefs.readDevice(10)).pagePolicy,{mode:"INHERIT",pageSize:null});
+  assert.equal((await query("SELECT COUNT(*) AS N FROM uqp.SystemSetting WHERE SettingKey=N'WORKSTATION_PIN_PAGE_POLICY:10'")).recordset[0].N,0);
   assert.equal((await readPinSessionPolicy(db.request(),10)).idleSeconds,180);
   assert.equal((await prefs.readDevice(10)).fontSize,"extra-large");
   assert.equal(resolveQueryDefault(await prefs.read(10,2),[5]).defaultQueryId,null);

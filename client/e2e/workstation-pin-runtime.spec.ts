@@ -1,7 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 async function setup(page: Page, hierarchy=false, defaultsEnabled=false) {
   const state = { user: null as { id: number; username: string; displayName: string } | null, sessionId: null as string | null,
-    failLogin: false, locks: 0, logins: 0, executes:0, mode:"PERSONAL_FIRST" as "PERSONAL_FIRST"|"DEVICE_FIRST"|"FIXED", deviceDefault:4 as number|null, personal:{} as Record<string,number|null>, personalExecution:{} as Record<string,string>,deviceExecution:"MANUAL",stationId:1,deviceFontSize:"medium",resultCount:1,idleSeconds:180,required:false,expireHierarchy:false,pending: null as (() => void) | null, delay: false, hierarchyRequests:[] as {path:string;csrf:string|null;authorization:string|null}[] };
+    failLogin: false, locks: 0, logins: 0, executes:0, mode:"PERSONAL_FIRST" as "PERSONAL_FIRST"|"DEVICE_FIRST"|"FIXED", deviceDefault:4 as number|null, personal:{} as Record<string,number|null>, personalExecution:{} as Record<string,string>,deviceExecution:"MANUAL",stationId:1,deviceFontSize:"medium",devicePagePolicy:{mode:"INHERIT",pageSize:null} as {mode:string;pageSize:number|null},resultCount:1,idleSeconds:180,required:false,expireHierarchy:false,pending: null as (() => void) | null, delay: false, hierarchyRequests:[] as {path:string;csrf:string|null;authorization:string|null}[] };
   await page.route("**/api/workstations/current/**", async route => {
     const path = new URL(route.request().url()).pathname.split("/current")[1]!;
     let body: unknown = {};
@@ -21,7 +21,7 @@ async function setup(page: Page, hierarchy=false, defaultsEnabled=false) {
       const personalQueryId=state.personal[state.user?.username??""]??null;
       const available=queries.filter(q=>state.mode!=="FIXED"||q.id===state.deviceDefault);
       const useDevice=state.mode==="FIXED"||(state.mode==="DEVICE_FIRST"?state.deviceDefault!==null:personalQueryId===null);
-      body={queries:available,workstationId:state.stationId,...(defaultsEnabled?{defaults:{available:true,deviceFontSize:state.deviceFontSize,mode:state.mode,personalQueryId,personalExecutionMode:state.personalExecution[state.user?.username??""]??"MANUAL",defaultExecutionMode:useDevice?state.deviceExecution:state.personalExecution[state.user?.username??""]??"MANUAL",defaultQueryId:state.mode==="FIXED"?state.deviceDefault:state.mode==="DEVICE_FIRST"?state.deviceDefault??personalQueryId:personalQueryId??state.deviceDefault}}:{})};
+      body={queries:available,workstationId:state.stationId,...(defaultsEnabled?{defaults:{available:true,deviceFontSize:state.deviceFontSize,devicePagePolicy:state.devicePagePolicy,mode:state.mode,personalQueryId,personalExecutionMode:state.personalExecution[state.user?.username??""]??"MANUAL",defaultExecutionMode:useDevice?state.deviceExecution:state.personalExecution[state.user?.username??""]??"MANUAL",defaultQueryId:state.mode==="FIXED"?state.deviceDefault:state.mode==="DEVICE_FIRST"?state.deviceDefault??personalQueryId:personalQueryId??state.deviceDefault}}:{})};
     }
     else if(path==="/queries/default"){
       const input=route.request().postDataJSON();state.personal[state.user!.username]=input.queryId;state.personalExecution[state.user!.username]=input.executionMode??"MANUAL";body={status:"OK",personalQueryId:input.queryId,personalExecutionMode:state.personalExecution[state.user!.username]};
@@ -35,7 +35,9 @@ async function setup(page: Page, hierarchy=false, defaultsEnabled=false) {
       else{
         if(child&&state.delay)await new Promise<void>(resolve=>{state.pending=resolve;});
         if(state.expireHierarchy){await route.fulfill({status:410,json:{error:{code:"HIERARCHY_CONTEXT_EXPIRED"}}});return;}
-        body={contextId:"A".repeat(43),expiresAtUtc:new Date(Date.now()+state.idleSeconds*1000).toISOString(),depth:child?2:1,trail:child?["主層","明細"]:["主層"],query:{name:child?"明細":"主層"},layout:"TABLE",controls:{page:1,search:null,sort:null},result:{columns:[{name:"ROOM"}],rows:[{ROOM:child?`${actor}-DETAIL-ONLY`:`${actor}-ROOT-ONLY`}]},pagination:{page:1,pageSize:20,totalRows:1,totalPages:1,capped:false},columns:[{key:"c0",name:"ROOM",label:"房間",canFilter:true,alignment:"LEFT"}],rowRefs:["B".repeat(43)],actions:child?[]:[{id:"open",label:"明細",trigger:"COLUMN",display:"PAGE",columnKey:"c0"}]};
+        const requested=path.endsWith("/page")?route.request().postDataJSON():{};
+        const size=state.devicePagePolicy.mode==="FIXED"?state.devicePagePolicy.pageSize:requested.pageSize??state.devicePagePolicy.pageSize??20;
+        body={pageSizeFixed:state.devicePagePolicy.mode==="FIXED",contextId:"A".repeat(43),expiresAtUtc:new Date(Date.now()+state.idleSeconds*1000).toISOString(),depth:child?2:1,trail:child?["主層","明細"]:["主層"],query:{name:child?"明細":"主層"},layout:"TABLE",controls:{page:1,search:null,sort:null,...(requested.pageSize?{pageSize:size}:{})},result:{columns:[{name:"ROOM"}],rows:[{ROOM:child?`${actor}-DETAIL-ONLY`:`${actor}-ROOT-ONLY`}]},pagination:{page:1,pageSize:size,totalRows:1,totalPages:1,capped:false},columns:[{key:"c0",name:"ROOM",label:"房間",canFilter:true,alignment:"LEFT"}],rowRefs:["B".repeat(43)],actions:child?[]:[{id:"open",label:"明細",trigger:"COLUMN",display:"PAGE",columnKey:"c0"}]};
       }
     }
     else if (path === "/queries/4/execute") {
@@ -382,4 +384,27 @@ test("PIN ordinary query pages the delivered bounded result without another exec
  expect(state.executes).toBe(1);
  await page.getByRole("button",{name:"鎖定／切換使用者"}).click();
  await expect(table).toHaveCount(0);
+});
+
+test("PIN fixed device page size applies to ordinary and each hierarchy layer after user switch",async({page})=>{
+ const state=await setup(page,true,true);state.resultCount=43;state.devicePagePolicy={mode:"FIXED",pageSize:15};
+ await login(page);await query(page);
+ const ordinary=page.getByLabel("一般查詢每頁筆數");await expect(ordinary).toHaveValue("15");await expect(ordinary).toBeDisabled();
+ await expect(page.locator(".workstation-results tbody tr")).toHaveCount(15);
+ await page.getByRole("button",{name:"開啟多層分頁查詢",exact:true}).click();
+ const layered=page.getByLabel("本層每頁筆數");await expect(layered).toHaveValue("15");await expect(layered).toBeDisabled();
+ await page.getByRole("button",{name:"A-ROOT-ONLY",exact:true}).click();
+ await expect(page.getByText("A-DETAIL-ONLY",{exact:true})).toBeVisible();await expect(layered).toHaveValue("15");await expect(layered).toBeDisabled();
+ await page.getByRole("button",{name:"鎖定工作站並切換人員"}).click();await login(page,"B");await query(page);
+ await expect(ordinary).toHaveValue("15");await expect(ordinary).toBeDisabled();
+});
+test("PIN adjustable device page default permits ordinary and hierarchy changes",async({page})=>{
+ const state=await setup(page,true,true);state.resultCount=43;state.devicePagePolicy={mode:"DEFAULT",pageSize:15};
+ await login(page);await query(page);
+ const ordinary=page.getByLabel("一般查詢每頁筆數");await expect(ordinary).toHaveValue("15");await ordinary.selectOption("10");
+ await expect(page.locator(".workstation-results tbody tr")).toHaveCount(10);expect(state.executes).toBe(1);
+ await page.getByRole("button",{name:"開啟多層分頁查詢",exact:true}).click();
+ const layered=page.getByLabel("本層每頁筆數");await expect(layered).toHaveValue("15");await layered.selectOption("5");await expect(layered).toHaveValue("5");
+ expect(state.hierarchyRequests.filter(r=>r.path.endsWith("/page"))).toHaveLength(1);
+ await page.getByRole("button",{name:"A-ROOT-ONLY",exact:true}).click();await expect(layered).toHaveValue("15");
 });

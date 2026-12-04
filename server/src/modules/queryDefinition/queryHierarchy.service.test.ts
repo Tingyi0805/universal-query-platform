@@ -154,3 +154,21 @@ test("compatible root renewal does not accept an altered child parameter contrac
  const next:any=await f.service.create(1,"owner",{},f.identity,f.meta);
  await assert.rejects(f.service.act(1,next.contextId,"owner",f.identity,{kind:"NAVIGATE",edge:"open",rowRef:next.rowRefs[0]},f.meta),/AUTHORIZATION_CHANGED/);
 });
+
+test("PIN page policy: inherit layer sizes, default override, fixed enforcement and back retains adjustment",async()=>{
+ for(const mode of ["INHERIT","DEFAULT","FIXED"] as const){
+  const f=hierarchyFixture();f.state.pin=true;f.state.pinApproved=true;f.state.managerApproved=true;
+  f.state.pinPagePolicy=mode==="INHERIT"?{mode,pageSize:null}:{mode,pageSize:10};
+  const root:any=await f.pinService.create(1,"owner",{},f.identity,f.meta);
+  assert.equal(root.pagination.pageSize,mode==="INHERIT"?2:10);assert.equal(root.pageSizeFixed,mode==="FIXED");
+  const updated:any=await f.pinService.act(1,root.contextId,"owner",f.identity,{kind:"PAGE",controls:hierarchyPageSchema.parse({page:1,pageSize:5})},f.meta);
+  assert.equal(updated.pagination.pageSize,mode==="FIXED"?10:5);
+  const child:any=await f.pinService.act(1,root.contextId,"owner",f.identity,{kind:"NAVIGATE",edge:"open",rowRef:updated.rowRefs[0]},f.meta);
+  assert.equal(child.pagination.pageSize,mode==="INHERIT"?1:10);
+  const back:any=await f.pinService.act(1,root.contextId,"owner",f.identity,{kind:"BACK"},f.meta);
+  assert.equal(back.pagination.pageSize,mode==="FIXED"?10:5);
+  f.state.pinPagePolicy={mode:"FIXED",pageSize:15};
+  await assert.rejects(f.pinService.act(1,root.contextId,"owner",f.identity,{kind:"PAGE",controls:hierarchyPageSchema.parse({})},f.meta),/PIN_SESSION_INVALID/);
+  assert.equal(f.state.pages.length,4);
+ }
+});

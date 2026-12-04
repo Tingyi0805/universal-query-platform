@@ -1,5 +1,6 @@
 import {createHash,randomBytes} from "node:crypto";
 import type sql from "mssql";
+import {devicePagePolicySchema,effectivePageSize,inheritPagePolicy,type DevicePagePolicy} from "../auth/workstationPagePolicy.js";
 import {deliveryReportColumns,QueryDeliveryError,createQueryDelivery} from "./queryDelivery.js";
 import {createManagerApprovedQueryDelivery,defaultManagerApprovedQueryDependencies} from "./queryManagerApprovedDelivery.js";
 import {listDatasetParameters} from "../dataset/parameter.repository.js";
@@ -16,7 +17,7 @@ export const hierarchyServiceDependencies={delivery:createHierarchyApprovalDeliv
  store:queryHierarchyRepository,page:createHierarchyPageDelivery(),startAudit,finalizeDeliveryAudit,completeAuditFailure,now:Date.now};
 type Frame={node:string;values:Record<string,unknown>;controls:HierarchyPage;witness?:{controls:string;source:string}};
 type Context={root:number;owner:string;savedRevision:string;graph:HierarchyGraph;expires:number;stack:Frame[];rows:Map<string,Record<string,unknown>>;
- bindings:Record<string,string>;evidence:Map<string,string>;busy:boolean;bytes:number};
+ bindings:Record<string,string>;evidence:Map<string,string>;busy:boolean;bytes:number;pagePolicy:DevicePagePolicy};
 type Meta={ipAddress:string|null;userAgent:string|null};
 export function hierarchyVisibleColumns(c:HierarchyOpen){
  const reports=("receipt" in c?c.reports:deliveryReportColumns(c.snapshot.policy,c.reports)).filter(r=>r.isVisible).sort((a,b)=>a.displayOrder-b.displayOrder);
@@ -25,6 +26,7 @@ export function hierarchyVisibleColumns(c:HierarchyOpen){
 }
 export function createQueryHierarchyService(deps=hierarchyServiceDependencies,mode:"JWT"|"PIN"="JWT"){
  const contextLifetime=(actor:Awaited<ReturnType<HierarchyIdentity>>)=>mode==="PIN"?1000*(Number.isInteger(actor.pinIdleSeconds)&&actor.pinIdleSeconds!>=60&&actor.pinIdleSeconds!<=900?actor.pinIdleSeconds!:180):120000;
+ const policyFor=(actor:Awaited<ReturnType<HierarchyIdentity>>)=>devicePagePolicySchema.parse(mode==="PIN"?actor.pinPagePolicy??inheritPagePolicy:inheritPagePolicy);
  const contexts=new Map<string,Context>();const sweep=()=>{for(const [id,c] of contexts)if(c.expires<=deps.now())contexts.delete(id);};
  const timer=setInterval(sweep,10000);timer.unref();
  const requireIdentity=async(identity:HierarchyIdentity,tx?:sql.Transaction)=>{const a=await identity(tx);if(Boolean(a.pinSession)!==(mode==="PIN"))throw new QueryDeliveryError("PIN_HIERARCHY_NOT_VERIFIED",403);return a;};
@@ -61,7 +63,9 @@ export function createQueryHierarchyService(deps=hierarchyServiceDependencies,mo
  async function bindingEvidence(root:number,input:unknown,identity:HierarchyIdentity,tx?:sql.Transaction){if(mode==="PIN")throw new QueryDeliveryError("FORBIDDEN",403);const x=await inspectGraph(root,input,identity,tx);return Object.fromEntries([...x.states].map(([id,state])=>[id,state.binding]));}
  async function check(id:string,c:Context,identity:HierarchyIdentity,tx?:sql.Transaction){
   sweep();if(contexts.get(id)!==c||c.expires<=deps.now())throw new QueryDeliveryError("HIERARCHY_CONTEXT_EXPIRED",410);
-  await requireIdentity(identity,tx);const saved=await deps.store.read(c.root);
+  const actor=await requireIdentity(identity,tx);
+  if(JSON.stringify(policyFor(actor))!==JSON.stringify(c.pagePolicy))throw new QueryDeliveryError("PIN_SESSION_INVALID",401);
+  const saved=await deps.store.read(c.root);
   if(!saved||saved.revision!==c.savedRevision||hash(saved.graph)!==hash(c.graph))throw new QueryDeliveryError("HIERARCHY_CONFIGURATION_CHANGED");
   const states=new Map<string,Awaited<ReturnType<typeof inspect>>>();
   for(const f of c.stack){const n=c.graph.nodes.find(n=>n.id===f.node)!;const state=await inspect(n,c.graph,identity,tx);
@@ -83,7 +87,9 @@ export function createQueryHierarchyService(deps=hierarchyServiceDependencies,mo
    audit=await deps.startAudit({eventType:"QUERY_EXECUTE",userId:state.c.actor.userId,queryDefinitionId:state.c.query.id,datasetId:state.c.query.datasetId,parameters:null,...meta});
    if(!audit||!Number.isSafeInteger(audit)||audit<=0)throw new QueryDeliveryError("QUERY_AUDIT_REQUIRED",503);
    const controlKey=hash([search,sort]),expectedWitness=frame.witness?.controls===controlKey?frame.witness.source:undefined;
-   const output=await deps.page(state.c,frame.values,{...frame.controls,pageSize:node.pageSize,orderBy:node.orderBy,search,sort,expectedWitness});
+   const pageSize=effectivePageSize(c.pagePolicy,node.pageSize,frame.controls.pageSize);
+   const output=await deps.page(state.c,frame.values,{...frame.controls,pageSize,orderBy:node.orderBy,search,sort,expectedWitness});
+   if(output.pagination.pageSize!==pageSize)throw new QueryDeliveryError("HIERARCHY_PAGE_SIZE_MISMATCH",503);
    if(typeof output.sourceWitness!=="string"||!/^(0|[1-9][0-9]*):[a-f0-9]{64}$/.test(output.sourceWitness))throw new QueryDeliveryError("HIERARCHY_PAGING_WITNESS_REQUIRED",503);
    if(expectedWitness&&expectedWitness!==output.sourceWitness)throw new QueryDeliveryError("HIERARCHY_SOURCE_PAGE_CHANGED");
    stack=stack.map((f,i)=>i===stack.length-1?{...f,witness:{controls:controlKey,source:output.sourceWitness!}}:f);
@@ -101,7 +107,7 @@ export function createQueryHierarchyService(deps=hierarchyServiceDependencies,mo
    await deps.finalizeDeliveryAudit(audit,{rowCount:result.rows.length,durationMs:deps.now()-started},final);await final();
    c.stack=stack;c.rows=refs;c.bytes=bytes;
    return {contextId:id,expiresAtUtc:new Date(c.expires).toISOString(),depth:stack.length,trail:stack.map(f=>f.node===node.id?state.c.query.name:checked.get(f.node)!.c.query.name),
-    controls:frame.controls,query:{name:state.c.query.name,code:state.c.query.code},layout:node.layout,result,pagination:output.pagination,columns:state.columns.map(r=>({key:r.key,name:r.columnName,label:r.displayLabel,canFilter:r.canFilter,alignment:r.alignment})),rowRefs,
+    controls:frame.controls,pageSizeFixed:c.pagePolicy.mode==="FIXED",query:{name:state.c.query.name,code:state.c.query.code},layout:node.layout,result,pagination:output.pagination,columns:state.columns.map(r=>({key:r.key,name:r.columnName,label:r.displayLabel,canFilter:r.canFilter,alignment:r.alignment})),rowRefs,
     actions:c.graph.edges.filter(e=>e.from===node.id).map(e=>({id:e.id,label:e.label,trigger:e.trigger,display:e.display,columnKey:e.column?state.columns.find(r=>r.columnName===e.column)!.key:null})),disclosureId:output.disclosureId};
   }catch(e){contexts.delete(id);if(audit)await deps.completeAuditFailure(audit,{errorCode:"HIERARCHY_DELIVERY_REJECTED"}).catch(()=>undefined);throw e;}
  }
@@ -117,7 +123,7 @@ export function createQueryHierarchyService(deps=hierarchyServiceDependencies,mo
   if(!matchesBinding(saved.bindings[g.root],state))throw new QueryDeliveryError("HIERARCHY_SAVED_BINDING_STALE");
   if(Object.keys(values).some(k=>!state.parameters.some(p=>p.name===k)))throw new QueryDeliveryError("HIERARCHY_PARAMETERS_INVALID",400);
   if(contexts.size>=100)throw new QueryDeliveryError("HIERARCHY_CAPACITY",503);
-  const id=opaque(),c:Context={root,owner,savedRevision:saved.revision,graph:g,expires:deps.now()+contextLifetime(actor),stack:[],rows:new Map(),bindings:saved.bindings,evidence:new Map([[g.root,state.evidence]]),busy:true,bytes:0};
+  const id=opaque(),c:Context={root,owner,savedRevision:saved.revision,graph:g,expires:deps.now()+contextLifetime(actor),stack:[],rows:new Map(),bindings:saved.bindings,evidence:new Map([[g.root,state.evidence]]),busy:true,bytes:0,pagePolicy:policyFor(actor)};
   contexts.set(id,c);try{return await deliver(id,c,[{node:g.root,values,controls:hierarchyPageSchema.parse({})}],identity,meta);}finally{c.busy=false;}
  },async act(root:number,id:string,owner:string,identity:HierarchyIdentity,action:{kind:"PAGE"|"NAVIGATE"|"BACK"|"DELETE";edge?:string;rowRef?:string;controls?:HierarchyPage},meta:Meta){
   sweep();const c=contexts.get(id);if(!c||c.root!==root||c.owner!==owner)throw new QueryDeliveryError("HIERARCHY_CONTEXT_NOT_FOUND",404);
@@ -126,7 +132,13 @@ export function createQueryHierarchyService(deps=hierarchyServiceDependencies,mo
   if(c.busy)throw new QueryDeliveryError("HIERARCHY_CONTEXT_BUSY");c.busy=true;
   try{await check(id,c,identity);if(mode==="PIN")c.expires=deps.now()+contextLifetime(actor);const stack=c.stack.map(f=>({...f}));
    if(action.kind==="BACK"){if(stack.length<2)throw new QueryDeliveryError("HIERARCHY_NO_PARENT",400);stack.pop();}
-   else if(action.kind==="PAGE")stack[stack.length-1]={...stack.at(-1)!,controls:hierarchyPageSchema.parse(action.controls)};
+   else if(action.kind==="PAGE"){
+    const frame=stack.at(-1)!,node=c.graph.nodes.find(n=>n.id===frame.node)!;
+    const next=hierarchyPageSchema.parse(action.controls),oldSize=effectivePageSize(c.pagePolicy,node.pageSize,frame.controls.pageSize);
+    const requested=c.pagePolicy.mode==="FIXED"?undefined:next.pageSize??frame.controls.pageSize;
+    const newSize=effectivePageSize(c.pagePolicy,node.pageSize,requested);
+    stack[stack.length-1]={...frame,controls:{...next,page:newSize===oldSize?next.page:1,pageSize:requested}};
+   }
    else{const edge=c.graph.edges.find(e=>e.id===action.edge&&e.from===stack.at(-1)!.node),row=c.rows.get(action.rowRef??"");
     if(!edge||!row)throw new QueryDeliveryError("HIERARCHY_ROW_REFERENCE_INVALID",403);
     const values:Record<string,unknown>=Object.create(null);for(const b of edge.bindings){const v=typedDrillValue(row[b.field],b.type);if(typeof v==="number"&&!Number.isSafeInteger(v))throw new QueryDeliveryError("HIERARCHY_BINDING_PRECISION",400);values[b.parameter]=v;}

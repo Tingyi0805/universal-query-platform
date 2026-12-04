@@ -26,9 +26,10 @@ export function createWorkstationQueryRouter(sessions = workstationSessions,
   const identity = async (req: Request, tx?: sql.Transaction): Promise<RuntimeIdentity> => {
     const actor=await readActor(req,tx);
     const root=/^\/(\d+)(?:\/|$)/.exec(req.path);
-    if(root&&preferences)assertFixedQueryDefault(await preferences.readDevice(actor.workstationId,tx),Number(root[1]));
+    const device=root&&preferences?await preferences.readDevice(actor.workstationId,tx):null;
+    if(root&&device)assertFixedQueryDefault(device,Number(root[1]));
     return { userId: actor.userId, tokenVersion: actor.tokenVersion, permissions: actor.permissions,
-      pinSession: { sessionId: actor.sessionId, generation: actor.generation, credentialVersion: actor.credentialVersion, pinVersion: actor.pinVersion },pinIdleSeconds:actor.idleSeconds };
+      pinSession: { sessionId: actor.sessionId, generation: actor.generation, credentialVersion: actor.credentialVersion, pinVersion: actor.pinVersion },pinIdleSeconds:actor.idleSeconds,pinPagePolicy:device?.pagePolicy };
   };
   const delivery = deps.delivery;
   const openView=(id:number,req:Request)=>{

@@ -106,3 +106,12 @@ test("PIN defaults use only verified actor and visible authorized root queries; 
  const noDefault=await f.request("/");assert.equal(noDefault.status,200);assert.deepEqual((await noDefault.json()).queries,[]);
  assert.equal((await f.request("/4/execute","POST")).status,403);
 }));
+
+test("PIN device page policy derives from verified workstation and rejects bypass by requested size",()=>fixture(async f=>{
+ f.state.prefs.device.pagePolicy={mode:"FIXED",pageSize:15};
+ const list=await f.request("/");assert.deepEqual((await list.json()).defaults.devicePagePolicy,{mode:"FIXED",pageSize:15});
+ const created=await f.request("/1/hierarchy/contexts","POST");assert.equal(created.status,200);
+ const root=await created.json() as any;assert.equal(root.pagination.pageSize,15);assert.equal(root.pageSizeFixed,true);
+ const changed=await f.request(`/1/hierarchy/contexts/${root.contextId}/page`,"POST",undefined,{page:1,pageSize:100});
+ assert.equal(changed.status,200);assert.equal((await changed.json()).pagination.pageSize,15);
+}));

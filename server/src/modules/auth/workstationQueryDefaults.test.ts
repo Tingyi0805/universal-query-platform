@@ -33,3 +33,12 @@ test("device font does not depend on the selected query or personal preference",
  assert.equal(resolveQueryDefault(p,[]).deviceFontSize,"extra-large");
  assert.equal(resolveQueryDefault(prefs,[4]).deviceFontSize,"medium");
 });
+
+import {devicePagePolicySchema,effectivePageSize} from "./workstationPagePolicy.js";
+test("device pagination is independent of default query and bounds fixed/default values",()=>{
+ const p:QueryDefaults={...prefs,device:{...prefs.device,queryId:null,pagePolicy:{mode:"FIXED",pageSize:15}}};
+ assert.deepEqual(resolveQueryDefault(p,[]).devicePagePolicy,{mode:"FIXED",pageSize:15});
+ assert.equal(effectivePageSize({mode:"FIXED",pageSize:15},20,100),15);
+ assert.equal(effectivePageSize({mode:"DEFAULT",pageSize:15},20,50),50);
+ for(const invalid of [{mode:"FIXED",pageSize:0},{mode:"DEFAULT",pageSize:101},{mode:"INHERIT",pageSize:20},{mode:"FIXED",pageSize:1.5}])assert.equal(devicePagePolicySchema.safeParse(invalid).success,false);
+});

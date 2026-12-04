@@ -25,7 +25,7 @@ export function parseHierarchyGraph(value:unknown):HierarchyGraph{
  for(const n of g.nodes)if(g.edges.filter(e=>e.from===n.id&&e.trigger==="ROW").length>1||new Set(g.edges.filter(e=>e.from===n.id&&e.trigger==="COLUMN").map(e=>e.column)).size!==g.edges.filter(e=>e.from===n.id&&e.trigger==="COLUMN").length)throw new QueryDeliveryError("HIERARCHY_GRAPH_INVALID",400);
  return g;
 }
-export const hierarchyPageSchema=z.object({page:z.number().int().min(1).max(1000000).default(1),
+export const hierarchyPageSchema=z.object({page:z.number().int().min(1).max(1000000).default(1),pageSize:z.number().int().min(1).max(100).optional(),
  search:z.object({column:z.string().regex(/^c[0-9]{1,3}$/),text:z.string().max(200)}).strict().nullable().default(null),
  sort:z.object({column:z.string().regex(/^c[0-9]{1,3}$/),direction:z.enum(["ASC","DESC"])}).strict().nullable().default(null)}).strict();
 export type HierarchyPage=z.infer<typeof hierarchyPageSchema>;
