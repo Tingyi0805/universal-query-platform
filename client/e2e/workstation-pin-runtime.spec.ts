@@ -459,3 +459,19 @@ test("personal fullscreen is saved for the current user only",async({page})=>{
  await expect(page.locator(".workstation-pin-expanded")).toHaveCount(0);
  await expect(page.getByLabel("個人預設顯示模式")).toHaveValue("inherit");
 });
+
+test("shared styles preserve PIN touch targets and selected query font",async({page})=>{
+ const state=await setup(page,false,true);state.deviceFontSize="extra-large";
+ await page.getByRole("button",{name:"員工 A",exact:true}).click();
+ const pin=page.getByLabel("PIN",{exact:true});
+ await expect(pin).toHaveCSS("border-radius","9px");
+ await expect(pin).toHaveCSS("min-height","48px");
+ await pin.fill("837294");await page.getByRole("button",{name:"登入",exact:true}).click();
+ await expect(page.getByText("目前使用者：員工 A")).toBeVisible();
+ await query(page);
+ await expect(page.getByText("A-ROOM-ONLY",{exact:true})).toBeVisible();
+ const control=page.getByLabel("一般查詢每頁筆數");
+ await expect(control).toHaveCSS("min-height","48px");
+ await expect(control).toHaveCSS("border-radius","9px");
+ await expect(control).toHaveCSS("font-size","26px");
+});

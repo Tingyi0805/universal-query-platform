@@ -383,3 +383,23 @@ test("administrator saves device default and mode without rotating credential",a
  expect(state.defaultFont).toBe("extra-large");
  expect(state.defaultPagePolicy).toEqual({mode:"FIXED",pageSize:15});
 });
+
+test("workstation admin controls use shared appearance and remain native",async({page})=>{
+ const state=await stations(page);
+ const form=page.locator(".workstation-management .admin-form").first();
+ const text=form.getByLabel("工作站代碼",{exact:true});
+ const select=form.getByLabel("裝置平台",{exact:true});
+ const button=form.getByRole("button",{name:"新增工作站",exact:true});
+ for(const control of [text,select,button]){
+  await expect(control).toHaveCSS("border-radius","9px");
+  await expect(control).toHaveCSS("min-height","44px");
+ }
+ await expect(text).toHaveCSS("border-top-color","rgb(203, 214, 229)");
+ await expect(select).toHaveCSS("border-top-color","rgb(203, 214, 229)");
+ await expect(button).toHaveCSS("background-color","rgb(23, 32, 51)");
+ await expect(page.locator(".workstation-list-item").first()).toHaveCSS("border-radius","12px");
+ const checkbox=page.getByLabel("測試員工（synthetic）");
+ await expect(checkbox).toHaveCSS("min-inline-size","18px");
+ await text.fill("SYNTHETIC_UI");await expect(text).toHaveValue("SYNTHETIC_UI");
+ expect(state.writes).toHaveLength(0);
+});

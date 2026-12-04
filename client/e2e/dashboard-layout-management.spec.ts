@@ -260,3 +260,15 @@ test("suspended CHART has no creation entry, projection or destructive layout sa
  await expect(save(page)).toBeDisabled();
  expect(calls).toEqual([]);expect(state.writes).toEqual([]);
 });
+
+test("dashboard designer shares control appearance without altering stored widget geometry",async({page})=>{
+ const state=await setup(page),original=structuredClone(state.profiles);
+ await page.goto("/designer/dashboards/1/layout");
+ await expect(page.getByText("固定合成文字",{exact:true})).toBeVisible();
+ for(const control of [page.getByLabel("畫布寬度",{exact:true}),page.locator(".layout-sidebar > select"),save(page)]){
+  await expect(control).toHaveCSS("border-radius","9px");
+  await expect(control).toHaveCSS("min-height","44px");
+ }
+ await expect(save(page)).toHaveCSS("background-color","rgb(23, 32, 51)");
+ expect(state.profiles).toEqual(original);expect(state.writes).toHaveLength(0);
+});
