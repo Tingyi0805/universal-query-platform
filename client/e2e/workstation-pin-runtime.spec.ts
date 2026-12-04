@@ -475,3 +475,32 @@ test("shared styles preserve PIN touch targets and selected query font",async({p
  await expect(control).toHaveCSS("border-radius","9px");
  await expect(control).toHaveCSS("font-size","26px");
 });
+
+
+test("PIN font and refresh preferences align horizontally and wrap without overflow",async({page})=>{
+ await page.setViewportSize({width:1200,height:1000});
+ const state=await setup(page,true,true);state.deviceFontSize="large";state.deviceRefresh={mode:"PERSONAL_FIRST",seconds:60};
+ await login(page);await query(page);
+ const toolbar=page.locator(".workstation-query-toolbar");
+ const font=toolbar.getByLabel("一般查詢字體大小");
+ const refresh=toolbar.getByLabel("個人刷新頻率");
+ const field=toolbar.locator(".query-refresh-field");
+ await expect(field).toHaveCSS("flex-direction","row");
+ await expect(field).toHaveCSS("align-items","center");
+ await expect(toolbar.locator(".query-refresh-status")).toContainText("每1分鐘");
+ for(const size of ["large","extra-large"]){
+  await font.selectOption(size);
+  await expect(font).toHaveCSS("font-size",size==="large"?"20px":"26px");
+  const a=await font.boundingBox(),b=await refresh.boundingBox(),label=await field.locator("span").boundingBox();
+  expect(a&&b&&label).toBeTruthy();
+  expect(Math.abs(a!.y+a!.height/2-b!.y-b!.height/2)).toBeLessThanOrEqual(2);
+  expect(Math.abs(label!.y+label!.height/2-b!.y-b!.height/2)).toBeLessThanOrEqual(2);
+ }
+ await page.setViewportSize({width:360,height:900});
+ await expect.poll(()=>toolbar.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+ await expect(refresh).toBeVisible();
+ await page.getByRole("button",{name:"開啟多層分頁查詢",exact:true}).click();
+ const hierarchy=page.getByRole("navigation",{name:"查詢層級操作"});
+ await expect(hierarchy.locator(".query-refresh-field")).toHaveCSS("flex-direction","row");
+ await expect(hierarchy.getByLabel("多層查詢刷新頻率")).toBeVisible();
+});

@@ -261,3 +261,24 @@
 @media (max-width: 640px) {
  .hierarchy-workspace .hierarchy-font-control { flex: 1 1 100%; }
 }
+
+/* Refresh preference shares the inline alignment of the font preference.
+ * Wrap the status or the complete control on narrow viewports, rather than
+ * inheriting the PIN page's vertical form-label layout. */
+:is(.workstation-query-toolbar,.hierarchy-toolbar) .query-refresh-control {
+  display: inline-flex; flex: 0 1 auto; flex-wrap: wrap;
+  align-items: center; gap: 8px; min-width: 0; max-width: 100%;
+}
+:is(.workstation-query-toolbar,.hierarchy-toolbar) .query-refresh-field {
+  display: inline-flex; flex-direction: row; flex-wrap: wrap;
+  align-items: center; gap: 8px; min-width: 0; max-width: 100%; margin: 0;
+}
+:is(.workstation-query-toolbar,.hierarchy-toolbar) .query-refresh-field > select {
+  min-width: 0; max-width: 100%;
+}
+:is(.workstation-query-toolbar,.hierarchy-toolbar) .query-refresh-status {
+  font-size: var(--hierarchy-caption,14px); overflow-wrap: anywhere;
+}
+@media (max-width: 640px) {
+  :is(.workstation-query-toolbar,.hierarchy-toolbar) .query-refresh-control { flex-basis: 100%; }
+}
