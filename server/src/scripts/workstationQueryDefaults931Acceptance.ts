@@ -5,6 +5,8 @@ import {randomBytes} from "node:crypto";
 import {readFile} from "node:fs/promises";
 import {createWorkstationQueryDefaults,resolveQueryDefault} from "../modules/auth/workstationQueryDefaults.js";
 import {readPinSessionPolicy} from "../modules/auth/workstationSessionPolicy.repository.js";
+import {readManagerDesignPreviewApproval} from "../modules/dataset/datasetManagerDesignPreview.repository.js";
+import {readWholeQueryApproval} from "../modules/queryDefinition/queryManagerApprovedDelivery.js";
 
 export async function verify931(admin:sql.ConnectionPool,config:sql.config,machine:string){
  if(process.env.UQP_D1_SCOPE!=="DISPOSABLE_ONLY"||!/^uqp-d1-[a-f0-9]{12}$/.test(machine)||machine!==process.env.UQP_D1_CONTAINER_NAME||
@@ -93,6 +95,53 @@ export async function verify931(admin:sql.ConnectionPool,config:sql.config,machi
   assert.equal(String(preserved.SwitchVersion),"0");assert.equal(preserved.CredentialVersion,4);
   assert.equal((await query("SELECT COUNT(*) AS N FROM uqp.AuditLog")).recordset[0].N,2);
   console.log("PIN_QUERY_DEFAULTS_931_DISPOSABLE_SQL_PASS");
+  // Reuse the isolated database for the operational-revision receipt contract.
+  await query(`
+   ALTER TABLE uqp.AuditLog ADD DatasetId bigint NULL,QueryDefinitionId bigint NULL;
+   CREATE TABLE uqp.AuditLogArchive(Id bigint PRIMARY KEY,UserId bigint,DatasetId bigint,QueryDefinitionId bigint,EventType nvarchar(50),Status nvarchar(20),ParametersJson nvarchar(max));
+   CREATE TABLE uqp.DataSource(Id bigint PRIMARY KEY,IsActive bit,ConfigurationRowVersion rowversion);
+   CREATE TABLE uqp.Dataset(Id bigint PRIMARY KEY,DataSourceId bigint,IsActive bit,IsArchived bit,MaxRows int,DefinitionRowVersion rowversion);
+   CREATE TABLE uqp.DatasetSensitiveColumn(DatasetId bigint);
+   CREATE TABLE uqp.DatasetSensitivePolicyVersion(DatasetId bigint);
+   CREATE TABLE uqp.DatasetPatientAuditConfig(DatasetId bigint);
+   ALTER TABLE uqp.QueryDefinition ADD DatasetId bigint NULL,PublishedAtUtc datetime2(3) NULL,PublishedByUserId bigint NULL;
+   INSERT uqp.DataSource(Id,IsActive) VALUES(20,1);
+   INSERT uqp.Dataset(Id,DataSourceId,IsActive,IsArchived,MaxRows) VALUES(30,20,1,0,100);
+  `);
+  const tx=new sql.Transaction(db);await tx.begin(sql.ISOLATION_LEVEL.SERIALIZABLE);
+  try{
+   const run=(text:string)=>new sql.Request(tx).query(text);
+   const sourceVersion=(await run("SELECT ConfigurationRowVersion FROM uqp.DataSource WHERE Id=20")).recordset[0].ConfigurationRowVersion.toString("hex");
+   const approvedVersion=(await run("SELECT DefinitionRowVersion FROM uqp.Dataset WHERE Id=30")).recordset[0].DefinitionRowVersion.toString("hex");
+   const append=async(event:string,payload:unknown,queryId:number|null=null)=>{
+    const r=await new sql.Request(tx).input("event",sql.NVarChar(50),event).input("payload",sql.NVarChar(sql.MAX),JSON.stringify(payload)).input("q",sql.BigInt,queryId).query(
+     "INSERT uqp.AuditLog(EventType,UserId,Status,ParametersJson,DatasetId,QueryDefinitionId) OUTPUT INSERTED.Id VALUES(@event,1,N'SUCCESS',@payload,30,@q)");
+    return String(r.recordset[0].Id);
+   };
+   const decisionId=await append("DATASET_USAGE_APPROVED",{approved:true,definitionVersion:approvedVersion,dataSourceId:20,sourceConfigurationVersion:sourceVersion});
+   const stamp=(await run("INSERT uqp.QueryDefinition(Id,Code,Name,IsPublished,IsActive,IsArchived,ShowInPortal,DatasetId,PublishedAtUtc,PublishedByUserId) OUTPUT CONVERT(varchar(33),INSERTED.PublishedAtUtc,126) AS Stamp VALUES(7,N'COMPAT',N'Compatible',1,1,0,1,30,SYSUTCDATETIME(),1)")).recordset[0].Stamp;
+   const publish=(version:string)=>append("QUERY_WHOLE_RESULT_APPROVED",{scope:"INTERNAL_SOURCE_MINIMIZED",datasetId:30,definitionVersion:version,dataSourceId:20,sourceConfigurationVersion:sourceVersion,approvedBy:1,columns:["ID"],queryId:7,publishedStamp:stamp,datasetApprovalDecisionId:decisionId,pinReadOnlyApproved:true},7);
+   await publish(approvedVersion);
+   assert.equal((await readWholeQueryApproval(7,30,tx)).approval.definitionVersion,approvedVersion);
+   const advance=async(previous:string,before:number,after:number)=>{
+    const next=(await run(`UPDATE uqp.Dataset SET MaxRows=${after} OUTPUT INSERTED.DefinitionRowVersion WHERE Id=30`)).recordset[0].DefinitionRowVersion.toString("hex");
+    await append("DATASET_OPERATIONAL_REVISION",{approvalDecisionId:decisionId,approvedDefinitionVersion:approvedVersion,previousDefinitionVersion:previous,definitionVersion:next,dataSourceId:20,sourceConfigurationVersion:sourceVersion,previousMaxRows:before,maxRows:after});
+    return next;
+   };
+   const middle=await advance(approvedVersion,100,50);
+   assert.equal((await readManagerDesignPreviewApproval(30,tx)).managerApproval.decisionId,decisionId);
+   assert.equal((await readWholeQueryApproval(7,30,tx)).currentDefinitionVersion,middle);
+   await publish(middle);
+   const latest=await advance(middle,50,25);
+   assert.equal((await readWholeQueryApproval(7,30,tx)).approval.definitionVersion,middle);
+   assert.equal((await readWholeQueryApproval(7,30,tx)).currentDefinitionVersion,latest);
+   await run("INSERT uqp.DatasetSensitiveColumn VALUES(30)");
+   await assert.rejects(readWholeQueryApproval(7,30,tx),/MANAGER_PREVIEW_LEGACY_PROTECTION_REQUIRED/);
+   await run("DELETE FROM uqp.DatasetSensitiveColumn WHERE DatasetId=30");
+   await run("UPDATE uqp.Dataset SET MaxRows=200 WHERE Id=30");
+   await assert.rejects(readWholeQueryApproval(7,30,tx),/MANAGER_PREVIEW_APPROVAL_REQUIRED/);
+  }finally{await tx.rollback();}
+  console.log("DATASET_OPERATIONAL_REVISION_DISPOSABLE_SQL_PASS");
  }finally{
   await db?.close();if(created)await admin.request().query(`ALTER DATABASE [${name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [${name}]`);
  }

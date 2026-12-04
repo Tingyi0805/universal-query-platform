@@ -104,7 +104,7 @@ export function DatasetManagementApprovalPanel({
 
   return <section className="preview-panel" aria-label="Dataset 使用核准">
     <h2>Dataset 使用核准</h2>
-    <p>新增或異動後的 Dataset 會停用；管理者核准使用即啟用。敏感欄位遮蔽、患者揭露稽核與 Dashboard 裝置權限由系統依現有安全規則檢查，不需要逐欄選擇顯示方式。</p>
+    <p>新增或涉及資料範圍的異動會停用；管理者核准使用即啟用。已核准的內部 Dataset 若只修改名稱、說明、逾時秒數或減少最大筆數，可保留原核准及發佈；其他異動仍須重新核准。敏感欄位遮蔽、患者揭露稽核與 Dashboard 裝置權限由系統依現有安全規則檢查，不需要逐欄選擇顯示方式。</p>
     {!admin
       ? <p role="status">核准與撤銷由系統管理者處理。</p>
       : !status

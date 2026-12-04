@@ -2,12 +2,12 @@ import sql from "mssql";
 import { createHash } from "node:crypto";
 import { getPlatformDbPool } from "../../config/database.js";
 import type { QueryResult } from "../../query/query.types.js";
-import { readManagerDesignPreviewApproval } from "../dataset/datasetManagerDesignPreview.repository.js";
+import { readManagerDesignPreviewApproval, assertManagerApprovedDefinitionVersion } from "../dataset/datasetManagerDesignPreview.repository.js";
 import { assertWholeResultApproval, assertWholeResultShape, WholeResultApprovalError, type WholeResultApproval } from "../dataset/datasetWholeResultApproval.js";
 import { defaultQueryDeliveryDependencies, QueryDeliveryError, type DeliveryAction, type RuntimeIdentity } from "./queryDelivery.js";
 import type { ReportColumnRecord } from "./reportColumn.repository.js";
 
-type Receipt = { approval: WholeResultApproval; publicationStamp: string; datasetDecisionId: string; pinReadOnlyApproved?: true };
+type Receipt = { approval: WholeResultApproval; publicationStamp: string; datasetDecisionId: string; currentDefinitionVersion?:string; pinReadOnlyApproved?: true };
 const required = () => new QueryDeliveryError("QUERY_WHOLE_RESULT_APPROVAL_REQUIRED");
 function safeFailure(error: unknown): never {
   if (error instanceof WholeResultApprovalError) throw new QueryDeliveryError(error.code);
@@ -64,12 +64,14 @@ export async function readWholeQueryApproval(queryId: number, datasetId: number,
     if (boundQuery !== queryId || publishedStamp !== query.PublishedStamp ||
         datasetApprovalDecisionId !== current.managerApproval.decisionId ||
         String(payload.approvedBy) !== decision.UserId || !/^[1-9][0-9]*$/u.test(String(decision.AuditId))) throw required();
+    const receiptVersion=await assertManagerApprovedDefinitionVersion(current,payload.definitionVersion,tx);
     const approval = assertWholeResultApproval({ ...payload, auditLogId: Number(decision.AuditId) }, {
-      datasetId, definitionVersion: current.definitionVersion, dataSourceId: current.managerApproval.dataSourceId,
+      datasetId, definitionVersion: receiptVersion, dataSourceId: current.managerApproval.dataSourceId,
       sourceConfigurationVersion: current.managerApproval.sourceConfigurationVersion,
     }, "INTERNAL");
     if (own) await tx.commit();
     return { approval, publicationStamp: query.PublishedStamp, datasetDecisionId: current.managerApproval.decisionId,
+      ...(current.definitionVersion!==receiptVersion?{currentDefinitionVersion:current.definitionVersion}:{}),
       ...(pinReadOnlyApproved === true ? {pinReadOnlyApproved:true as const} : {}) };
   } catch (error) {
     if (own && tx) try { await tx.rollback(); } catch { /* preserve rejection */ }
