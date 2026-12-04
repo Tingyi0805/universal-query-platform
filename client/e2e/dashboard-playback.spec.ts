@@ -174,10 +174,9 @@ test.describe("D6-3 second round device timestamp positions",()=>{
  });
 });
 
-test("device CHART uses its own token route and clears revoked projection without a designer JWT",async({page})=>{
- const state=await setup(page,true,true,undefined,true),chart=page.getByRole("img",{name:"經授權之 Dashboard 彙總圖表"});
- await expect(chart).toBeVisible();expect(state.chartCalls.length).toBeGreaterThan(0);
- expect(state.chartCalls.every(x=>x.body===null&&x.token==="A".repeat(43)&&x.authorization===undefined)).toBe(true);
- state.chartRevoked=true;await page.clock.runFor(30001);await expect(chart).toHaveCount(0);
- await expect(page.getByText("圖表未取得核准的彙總資料，停止顯示")).toBeVisible();
+test("device playback omits old CHART while regular widgets continue",async({page})=>{
+ const state=await setup(page,true,true,undefined,true);
+ await expect(page.locator(".dashboard-display-profile-shell")).toBeVisible();
+ await expect(page.getByRole("img",{name:"經授權之 Dashboard 彙總圖表"})).toHaveCount(0);
+ expect(state.chartCalls).toEqual([]);
 });

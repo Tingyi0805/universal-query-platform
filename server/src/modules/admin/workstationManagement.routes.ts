@@ -3,6 +3,10 @@ import { z } from "zod";
 import { requirePermission } from "../auth/auth.middleware.js";
 import { withErrorModule } from "../../middleware/safeErrorDiagnostic.js";
 import { workstationManagement } from "./workstationManagement.repository.js";
+import {deviceFullscreenSchema} from "../auth/workstationFullscreenPolicy.js";
+import {deviceRefreshSchema} from "../auth/workstationRefreshPolicy.js";
+import {devicePagePolicySchema} from "../auth/workstationPagePolicy.js";
+import {defaultModes,executionModes,fontSizes,workstationQueryDefaults} from "../auth/workstationQueryDefaults.js";
 import {
   grantSchema,
   metadataSchema,
@@ -46,10 +50,18 @@ const expected = new Set([
   "AUDIENCE_NOT_FOUND",
   "AUDIENCE_VERSION_STALE",
   "WORKSTATION_SCHEMA_REQUIRED",
+  "WORKSTATION_PIN_ADMIN_REQUIRED",
+  "WORKSTATION_PIN_RUNTIME_REQUIRED",
+  "WORKSTATION_PIN_SCHEMA_REQUIRED",
+  "WORKSTATION_PIN_AUDIENCE_REQUIRED",
   "PLATFORM_DB_NOT_CONFIGURED",
+  "PIN_DEFAULTS_SCHEMA_REQUIRED",
+  "PIN_DEFAULTS_REVISION_STALE",
+  "PIN_DEFAULTS_QUERY_INVALID",
 ]);
 export function createWorkstationManagementRouter(
   deps = workstationManagement,
+  preferences = workstationQueryDefaults,
 ) {
   const router = Router();
   router.use(requirePermission("MANAGE_USERS"));
@@ -79,7 +91,7 @@ export function createWorkstationManagementRouter(
         if (expected.has(code)) {
           res
             .status(
-              code.endsWith("NOT_FOUND")
+              code==="WORKSTATION_PIN_ADMIN_REQUIRED"?403:code.endsWith("NOT_FOUND")
                 ? 404
                 : code.endsWith("NOT_CONFIGURED") ||
                     code.endsWith("SCHEMA_REQUIRED")
@@ -92,7 +104,7 @@ export function createWorkstationManagementRouter(
                 message:
                   code === "WORKSTATION_SCHEMA_REQUIRED"
                     ? "新工作站管理需要 916 Schema；請先在隔離環境完成驗證，勿在共用資料庫執行。"
-                    : "操作未套用，請重新載入並確認工作站狀態及授權。",
+                    : code==="WORKSTATION_PIN_RUNTIME_REQUIRED"?"請先由系統管理者確認伺服器 PIN Runtime、HTTPS 網址與安全金鑰設定。":code==="WORKSTATION_PIN_SCHEMA_REQUIRED"?"PIN Runtime 資料庫架構尚未確認（927）。":code==="WORKSTATION_PIN_AUDIENCE_REQUIRED"?"請先設定至少一位有效本機帳號的工作站授權。":"操作未套用，請重新載入並確認工作站狀態及授權。",
                 requestId: req.id,
               },
             });
@@ -132,6 +144,23 @@ export function createWorkstationManagementRouter(
     );
     res.json({ status: "OK", pinLoginEnabled: false });
   });
+  route("put","/shared-workstations/:id/pin-access",async(req,res)=>{
+    const input=z.object({enabled:z.boolean(),expectedVersion:positiveId}).strict().parse(req.body);
+    await deps.setPinEnabled(id.parse(req.params.id),input,req.authUser!.id);
+    res.json({status:"OK",pinLoginEnabled:input.enabled});
+  });
+  route("post","/shared-workstations/:id/pin-pairing",async(req,res)=>{
+    const input=z.object({expectedVersion:positiveId,confirmReplacement:z.literal(true)}).strict().parse(req.body);
+    const issued=await deps.issuePinPairing(id.parse(req.params.id),input.expectedVersion,req.authUser!.id);
+    res.status(201).json(issued);
+  });
+  route("get","/shared-workstations/:id/pin-query-default",async(req,res)=>{
+    res.json(await preferences.adminRead(id.parse(req.params.id),req.authUser!.id));
+  });
+  route("put","/shared-workstations/:id/pin-query-default",async(req,res)=>{
+    const input=z.object({mode:z.enum(defaultModes),queryId:positiveId.nullable(),executionMode:z.enum(executionModes).default("MANUAL"),fontSize:z.enum(fontSizes).optional(),idleSeconds:z.number().int().min(60).max(900).nullable().optional(),pagePolicy:devicePagePolicySchema.optional(),refreshPolicy:deviceRefreshSchema.optional(),fullscreenPolicy:deviceFullscreenSchema.optional(),expectedRevision:z.number().int().min(0).max(2147483647)}).strict().parse(req.body);
+    res.json({status:"OK",device:await preferences.adminSave(id.parse(req.params.id),req.authUser!.id,input)});
+  });
   route("post", "/shared-workstations/:id/retire", async (req, res) => {
     await deps.retire(
       id.parse(req.params.id),
@@ -159,7 +188,7 @@ export function createWorkstationManagementRouter(
       grantSchema.parse(req.body),
       req.authUser!.id,
     );
-    res.json({ status: "OK", pinLoginEnabled: false });
+    res.json({ status: "OK" });
   });
   route("post", "/shared-workstations/:id/grants/copy", async (req, res) => {
     const b = z

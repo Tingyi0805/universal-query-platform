@@ -1,0 +1,154 @@
+/* UQP shared control appearance. Workstation management is the reference.
+ * Keep semantic states, touch sizes, runtime font preferences and canvas
+ * playback geometry intact. Load after feature styles in main.tsx.
+ */
+:root {
+  --uqp-control-height: 44px;
+  --uqp-control-radius: 9px;
+  --uqp-control-border: #cbd6e5;
+  --uqp-control-text: #172033;
+  --uqp-control-surface: #fff;
+  --uqp-control-secondary: #f8fafc;
+  --uqp-control-hover: #eef3f9;
+  --uqp-control-focus: #2563eb;
+  --uqp-control-gap: 8px;
+  --uqp-control-font: 14px;
+  --uqp-card-radius: 12px;
+  --uqp-card-border: #d7e0eb;
+}
+/* PIN touch targets and explicitly chosen runtime text size are exceptions
+ * to the desktop density, not to the shared appearance. */
+.workstation-pin, .pin-panel, .drill-view {
+  --uqp-control-height: 48px;
+  --uqp-control-font: 16px;
+}
+:is(.workstation-pin,.hierarchy-workspace)[data-font-size] {
+  --uqp-control-font: var(--hierarchy-text,16px);
+}
+/* Use native controls; exclude hidden/file/range/color and compound search
+ * inputs, which have dedicated interaction and geometry. */
+:is(#root,.drill-view) :where(input:not([type]),input[type="text"],input[type="search"],input[type="number"],input[type="password"],input[type="email"],input[type="url"],input[type="tel"],input[type="date"],input[type="datetime-local"],input[type="time"],input[type="month"],input[type="week"],select,textarea):not(:where(.query-search-box input,.dashboard-display-profile-canvas *)) {
+  box-sizing: border-box;
+  min-height: var(--uqp-control-height);
+  max-width: 100%;
+  border: 1px solid var(--uqp-control-border);
+  border-radius: var(--uqp-control-radius);
+  background: var(--uqp-control-surface);
+  color: var(--uqp-control-text);
+  padding: 9px 12px;
+  font-size: var(--uqp-control-font);
+  line-height: 1.4;
+}
+:is(#root,.drill-view) :where(input:not([type]),input[type="text"],input[type="search"],input[type="number"],input[type="password"],input[type="email"],input[type="url"],input[type="tel"],input[type="date"],input[type="datetime-local"],input[type="time"],input[type="month"],input[type="week"],select:not([multiple]):not([size])):not(:where(.query-search-box input,.dashboard-display-profile-canvas *)) {
+  height: auto;
+}
+:is(#root,.drill-view) :where(select:not([multiple]):not([size])):not(:where(.dashboard-display-profile-canvas *)) { padding-inline-end: 28px; }
+:is(#root,.drill-view) :where(textarea):not(:where(.dashboard-display-profile-canvas *)) { resize: vertical; }
+:is(#root,.drill-view) :where(input[type="checkbox"],input[type="radio"]):not(:where(.dashboard-display-profile-canvas *)) {
+  appearance: auto;
+  inline-size: 18px;
+  block-size: 18px;
+  min-inline-size: 18px;
+  min-block-size: 18px;
+  max-inline-size: 18px;
+  flex: 0 0 18px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--uqp-control-focus);
+  vertical-align: middle;
+}
+#root :where(.workstation-pin,.pin-panel) :where(input[type="checkbox"],input[type="radio"]) {
+  inline-size: 24px; block-size: 24px; min-inline-size: 24px; min-block-size: 24px; max-inline-size: 24px; flex-basis:24px;
+}
+/* General text buttons share density. Exclude icon-only controls, row
+ * navigation, sort headers and pixel-positioned display widgets. */
+:is(#root,.drill-view) :where(button,a.primary-button,a.secondary-button,a.danger-button):not(:where(
+  .workstation-list-item,.dataset-item,.datasource-item,.query-list-item,.dashboard-list-item,
+  .query-favorite-button,.query-search-box button,.icon-option,.order-buttons button,
+  .runtime-sort-button,.hierarchy-sort-button,.hierarchy-cell-link,.layout-canvas-zoom button,
+  .remove-access-button,.workstation-pin-pad button,.workstation-roster-grid button,
+  .dashboard-display-profile-canvas *, .dashboard-fullscreen-button
+)) {
+  min-height: var(--uqp-control-height);
+  max-width: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--uqp-control-border);
+  border-radius: var(--uqp-control-radius);
+  background: var(--uqp-control-secondary);
+  color: var(--uqp-control-text);
+  font-size: var(--uqp-control-font);
+  line-height: 1.4;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+:is(#root,.drill-view) :where(button,a.secondary-button):not(:where(
+  .primary-button,.danger-button,.login-card button,.workstation-list-item,.dataset-item,.datasource-item,.query-list-item,.dashboard-list-item,
+  .query-favorite-button,.query-search-box button,.icon-option,.order-buttons button,.runtime-sort-button,.hierarchy-sort-button,.hierarchy-cell-link,
+  .layout-canvas-zoom button,.remove-access-button,.workstation-pin-pad button,.workstation-roster-grid button,
+  .dashboard-display-profile-canvas *, .dashboard-fullscreen-button
+)):hover:not(:disabled):not([aria-selected="true"]):not([aria-pressed="true"]):not(.active):not(.selected) {
+  background: var(--uqp-control-hover);
+  border-color: #aebed2;
+}
+:is(#root,.drill-view) :where(.primary-button,.login-card button,button[type="submit"]:not(.secondary-button):not(.danger-button)) {
+  background: var(--uqp-control-text);
+  border-color: var(--uqp-control-text);
+  color: white;
+  font-weight: 700;
+}
+:is(#root,.drill-view) :where(.danger-button) {
+  background: #fff3f4; border-color: #efc8ce; color: #9b2938;
+}
+:is(#root,.drill-view) :where(.query-status-filter,.dataset-status-filter,.query-category-filter,.uqp-admin-tabs) :where(button.active,button[aria-selected="true"],button[aria-pressed="true"]) {
+  background: #172033; border-color: #172033; color: white;
+}
+:is(#root,.drill-view) :where(button:disabled,input:disabled,select:disabled,textarea:disabled,button[aria-disabled="true"]):not(:where(.dashboard-display-profile-canvas *)) {
+  cursor: not-allowed;
+  opacity: .55;
+  border-style: solid;
+}
+:is(#root,.drill-view) :where(input:disabled,select:disabled,textarea:disabled):not(:where(input[type="checkbox"],input[type="radio"],.dashboard-display-profile-canvas *)) {
+  background: #f2f4f7;
+}
+:is(#root,.drill-view) :where(button,input,select,textarea,a.link-button,summary):focus-visible:not(:where(.dashboard-display-profile-canvas *)) {
+  outline: 2px solid var(--uqp-control-focus);
+  outline-offset: 2px;
+}
+#root :where(.workstation-list-item,.dataset-item,.datasource-item,.query-list-item,.dashboard-list-item) {
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--uqp-card-border);
+  border-radius: var(--uqp-card-radius);
+  background: var(--uqp-control-surface);
+  color: var(--uqp-control-text);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+#root :where(.workstation-list-item,.dataset-item,.datasource-item,.query-list-item,.dashboard-list-item):hover:not(:disabled) {
+  border-color: #aebed2; background: var(--uqp-control-secondary);
+}
+#root :where(.workstation-list-item,.dataset-item,.datasource-item,.query-list-item,.dashboard-list-item):is(.selected,.is-selected,[aria-selected="true"],[aria-pressed="true"]) {
+  border-color: var(--uqp-control-focus); background: #eff6ff; box-shadow: inset 0 0 0 1px var(--uqp-control-focus);
+}
+#root :where(.form-actions,.touch-actions,.hierarchy-toolbar,.runtime-page-buttons,.workstation-result-pagination,.management-list-pagination,.management-list-filters,.management-list-search) {
+  gap: var(--uqp-control-gap);
+}
+#root :where(.check-grid label,.inline-check,.checkbox-parameter,.category-active-check,.fixed-playback-check,.dashboard-active-field,.dataset-batch-option,.dataset-mask-option) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--uqp-control-gap);
+}
+#root :where(.runtime-table-wrap,.preview-table-wrap,.audit-table-wrap,.report-column-table-wrap,.dashboard-table-wrap,.dashboard-preview-table-wrap,.hierarchy-table-shell,.workstation-results) {
+  border: 1px solid var(--uqp-card-border);
+  border-radius: var(--uqp-card-radius);
+  overflow: auto;
+}
+#root :where(.workstation-results) :where(th) { background:#f7f9fc; }
+#root :where(.workstation-results) :where(th,td) { border-bottom:1px solid #edf1f6; }
+@media (pointer: coarse) {
+  .workstation-pin, .pin-panel, .drill-view { --uqp-control-height:48px; }
+}

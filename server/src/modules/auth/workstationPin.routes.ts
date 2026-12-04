@@ -10,14 +10,16 @@ import { workstationSessions, pinIdleSeconds } from "./workstationSession.reposi
 import { workstationPinService } from "./workstationPin.service.js";
 import { createWorkstationQueryRouter } from "./workstationQuery.routes.js";
 import { QueryDeliveryError } from "../queryDefinition/queryDelivery.js";
+import { readWorkstationRoster } from "./workstationRoster.repository.js";
+import { redeemWorkstationPairing } from "./workstationPairing.repository.js";
 
 export const defaultWorkstationPinRouteDependencies = {
   enabled: () => env.WORKSTATION_PIN_RUNTIME,
   origin: () => env.WORKSTATION_PIN_ORIGIN,
   key: () => parsePinPepper(env.WORKSTATION_PIN_PEPPER_ID, env.WORKSTATION_PIN_PEPPER).key,
-  sessions: workstationSessions, service: workstationPinService,
+  sessions: workstationSessions, service: workstationPinService, roster:readWorkstationRoster, redeemPairing:redeemWorkstationPairing,
 };
-export function createWorkstationPinRouter(deps = defaultWorkstationPinRouteDependencies) {
+export function createWorkstationPinRouter(deps:Omit<typeof defaultWorkstationPinRouteDependencies,"roster"|"redeemPairing">&{roster?:typeof readWorkstationRoster;redeemPairing?:typeof redeemWorkstationPairing} = defaultWorkstationPinRouteDependencies) {
   const router = Router();
   router.use((req, res, next) => {
     res.setHeader("Cache-Control", "no-store");
@@ -48,12 +50,12 @@ export function createWorkstationPinRouter(deps = defaultWorkstationPinRouteDepe
         res.status(400).json({ error: { code: "PIN_PAIR_INVALID" } }); return;
       }
       const old = readOpaqueCookie(req.headers.cookie, credentialCookie);
-      if (old && old !== value) { res.status(409).json({ error: { code: "PIN_ALREADY_PAIRED" } }); return; }
-      if (!await deps.sessions.credential(value)) { res.status(401).json({ error: { code: "PIN_CREDENTIAL_INVALID" } }); return; }
-      await deps.service.lock(value, auditRequestContext(req));
-      setOpaqueCookie(res, credentialCookie, value, 30 * 24 * 60 * 60 * 1000);
+      if (old && await deps.sessions.credential(old)) { res.status(409).json({ error: { code: "PIN_ALREADY_PAIRED" } }); return; }
+      const device=await deps.redeemPairing?.(value);
+      if(!device){res.status(401).json({error:{code:"PIN_CREDENTIAL_INVALID"}});return;}
+      setOpaqueCookie(res, credentialCookie, device, 30 * 24 * 60 * 60 * 1000);
       clearPinSession(res);
-      res.json({ status: "OK", csrfToken: workstationCsrf(deps.key(), value, null) });
+      res.json({ status: "OK", csrfToken: workstationCsrf(deps.key(), device, null) });
     } catch (error) { next(error); }
   });
   router.get("/session", async (req, res, next) => {
@@ -63,9 +65,20 @@ export function createWorkstationPinRouter(deps = defaultWorkstationPinRouteDepe
       const actor = await deps.service.current(session, credential, auditRequestContext(req));
       // Keep the current opaque cookie for CSRF binding, even when expired.
       res.json({ user: actor ? { id: actor.userId, username: actor.username, displayName: actor.displayName } : null,
-        sessionId: actor?.sessionId ?? null, idleSeconds: pinIdleSeconds,
+        sessionId: actor?.sessionId ?? null, idleSeconds: actor?.idleSeconds??pinIdleSeconds,
         csrfToken: workstationCsrf(deps.key(), credential, session) });
     } catch (error) { next(error); }
+  });
+  router.get("/roster",async(req,res,next)=>{
+    try{
+      const query=z.object({search:z.string().max(80).default(""),page:z.coerce.number().int().min(1).max(1000).default(1)}).strict().safeParse(req.query);
+      if(!query.success){res.status(400).json({error:{code:"VALIDATION_ERROR"}});return;}
+      const credential=String(res.locals.pinCredential);
+      if(!deps.roster||!await deps.sessions.credential(credential)){res.status(401).json({error:{code:"PIN_CREDENTIAL_INVALID"}});return;}
+      const roster=await deps.roster(credential,query.data.search,query.data.page);
+      if(!roster||!await deps.sessions.credential(credential)){res.status(401).json({error:{code:"PIN_CREDENTIAL_INVALID"}});return;}
+      res.json(roster);
+    }catch(error){next(error);}
   });
   for (const path of ["/login", "/switch"]) router.post(path, async (req, res, next) => {
     try {
@@ -87,7 +100,7 @@ export function createWorkstationPinRouter(deps = defaultWorkstationPinRouteDepe
       if (!actor) { res.status(409).json({ error: { code: "PIN_SWITCH_STALE" } }); return; }
       setOpaqueCookie(res, sessionCookie, result.token);
       res.json({ user: { id: actor.userId, username: actor.username, displayName: actor.displayName }, sessionId: actor.sessionId,
-        idleSeconds: pinIdleSeconds, csrfToken: workstationCsrf(deps.key(), String(res.locals.pinCredential), result.token) });
+        idleSeconds: actor.idleSeconds??pinIdleSeconds, csrfToken: workstationCsrf(deps.key(), String(res.locals.pinCredential), result.token) });
     } catch (error) { next(error); }
   });
   for (const path of ["/lock", "/logout"]) router.post(path, async (req, res, next) => {
