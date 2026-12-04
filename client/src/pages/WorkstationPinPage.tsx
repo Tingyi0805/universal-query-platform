@@ -119,6 +119,9 @@ export function WorkstationPinPage() {
     if(!state?.user||current.current?.sessionId!==state.sessionId)return;
     setQueries(data.queries);
     const pref=data.defaults??noDefaults;const pagination=pagePolicy(pref.devicePagePolicy);setDefaults({...pref,devicePagePolicy:pagination});setResultPage(1);setResultPageSize(pagination.pageSize??20);applyDeviceFont(data.workstationId,pref.deviceFontSize);
+    // The verified preference is independent of query selection. Browser native
+    // fullscreen is best-effort only while the login gesture is still active.
+    if(autoStart&&pref.fullscreen?.enabled&&navigator.userActivation?.isActive!==false)void enterNativeFullscreen(true);
     if(pref.defaultQueryId!==null&&data.queries.some(q=>q.id===pref.defaultQueryId)){
       setPersonalMode(pref.personalQueryId===pref.defaultQueryId?(pref.personalExecutionMode??"MANUAL"):"MANUAL");
       await selectQuery(String(pref.defaultQueryId),autoStart?(pref.defaultExecutionMode??"MANUAL"):"MANUAL");
@@ -240,22 +243,26 @@ export function WorkstationPinPage() {
     }catch{if(current.current?.sessionId===state.sessionId)setMessage("無法儲存顯示設定，請確認目前登入狀態。");}
     finally{if(current.current?.sessionId===state.sessionId)setFullscreenSaving(false);}
   }
-  async function toggleNativeFullscreen(){
-    const root=screenRoot.current,seq=screenEpoch.current;
-    if(!root||!current.current?.user)return;
-    if(document.fullscreenElement===root){await document.exitFullscreen().catch(()=>{});return;}
+  async function enterNativeFullscreen(automatic=false){
+    const root=screenRoot.current,seq=screenEpoch.current,sessionId=current.current?.sessionId;
+    if(!root||!current.current?.user||!sessionId||document.fullscreenElement===root)return;
     try{
       if(!root.requestFullscreen)throw Error("FULLSCREEN_UNSUPPORTED");
       await root.requestFullscreen();
-      if(seq!==screenEpoch.current||!current.current?.user){if(document.fullscreenElement===root)await document.exitFullscreen();return;}
-    }catch{if(seq===screenEpoch.current&&current.current?.user)setMessage("此瀏覽器無法進入原生全螢幕，仍可使用滿版顯示設定。");}
+      if(seq!==screenEpoch.current||current.current?.sessionId!==sessionId){if(document.fullscreenElement===root)await document.exitFullscreen();return;}
+    }catch{if(!automatic&&seq===screenEpoch.current&&current.current?.sessionId===sessionId)setMessage("此瀏覽器無法進入原生全螢幕，仍可使用滿版顯示設定。");}
+  }
+  async function toggleNativeFullscreen(){
+    if(!current.current?.user)return;
+    if(screenRoot.current&&document.fullscreenElement===screenRoot.current){await document.exitFullscreen().catch(()=>{});return;}
+    await enterNativeFullscreen();
   }
   useEffect(()=>{
     const changed=()=>setNativeFullscreen(document.fullscreenElement!==null&&document.fullscreenElement===screenRoot.current);
     document.addEventListener("fullscreenchange",changed);
     return()=>{document.removeEventListener("fullscreenchange",changed);};
   },[]);
-  const fullscreenControl=<div className="workstation-fullscreen-controls"><label>顯示模式<select aria-label="個人預設顯示模式" value={fullscreenPreference.fixed?String(fullscreenPreference.enabled):fullscreenPreference.personal===null?"inherit":String(fullscreenPreference.personal)} disabled={fullscreenSaving||fullscreenPreference.fixed||!defaults.available} onChange={e=>void saveFullscreen(e.target.value==="inherit"?null:e.target.value==="true")}>{!fullscreenPreference.fixed&&<option value="inherit">沿用裝置設定</option>}<option value="false">一般視窗</option><option value="true">全螢幕滿版</option></select></label><button className="secondary-button" type="button" onClick={()=>void toggleNativeFullscreen()}>{nativeFullscreen?"退出全螢幕":"瀏覽器全螢幕"}</button></div>;
+  const fullscreenControl=<div className="workstation-fullscreen-controls"><label>顯示模式<select aria-label="個人預設顯示模式" value={fullscreenPreference.fixed?String(fullscreenPreference.enabled):fullscreenPreference.personal===null?"inherit":String(fullscreenPreference.personal)} disabled={fullscreenSaving||fullscreenPreference.fixed||!defaults.available} onChange={e=>void saveFullscreen(e.target.value==="inherit"?null:e.target.value==="true")}>{!fullscreenPreference.fixed&&<option value="inherit">沿用裝置設定</option>}<option value="false">一般視窗</option><option value="true">全螢幕滿版</option></select></label><button className="secondary-button" type="button" onClick={()=>void toggleNativeFullscreen()}>{nativeFullscreen?"退出全螢幕":"瀏覽器全螢幕"}</button><span className="workstation-fullscreen-status" role="status" aria-label="目前顯示模式">{nativeFullscreen?"目前：瀏覽器全螢幕":fullscreenPreference.enabled?"目前：全螢幕滿版（瀏覽器工具列若仍顯示，請點選瀏覽器全螢幕）":"目前：一般視窗"}</span></div>;
   async function saveRefresh(seconds:RefreshSeconds|null){
     const state=current.current;if(!state?.user||refreshSaving||refreshPreference.fixed||!defaults.available)return;
     setRefreshSaving(true);

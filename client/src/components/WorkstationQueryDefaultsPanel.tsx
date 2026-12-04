@@ -64,7 +64,7 @@ export function WorkstationQueryDefaultsPanel({id,accessToken}:{id:number;access
    <p className="field-hint">刷新不延長閒置鎖定時間；固定模式仍可手動刷新。</p>
    <label htmlFor={`station-fullscreen-mode-${id}`}>全螢幕優先順序</label><select id={`station-fullscreen-mode-${id}`} value={fullscreenMode} disabled={busy} onChange={e=>{const mode=e.target.value as DeviceFullscreen["mode"];setFullscreenMode(mode);if(mode==="FIXED"&&fullscreenEnabled===null)setFullscreenEnabled(false);}}><option value="PERSONAL_FIRST">使用者優先</option><option value="DEVICE_FIRST">裝置優先</option><option value="FIXED">固定裝置顯示模式</option></select>
    <label htmlFor={`station-fullscreen-${id}`}>裝置預設顯示模式</label><select id={`station-fullscreen-${id}`} disabled={busy} value={fullscreenEnabled===null?"inherit":String(fullscreenEnabled)} onChange={e=>setFullscreenEnabled(e.target.value==="inherit"?null:e.target.value==="true")}>{fullscreenMode!=="FIXED"&&<option value="inherit">未指定（一般視窗）</option>}<option value="false">一般視窗</option><option value="true">全螢幕滿版</option></select>
-   <p className="field-hint">登入後自動套用滿版；隱藏瀏覽器工具列須由使用者按全螢幕。Esc 可退出原生全螢幕。</p>
+   <p className="field-hint">登入後自動套用滿版，並在瀏覽器允許時自動進入原生全螢幕；若工具列仍顯示，請按瀏覽器全螢幕。Esc 可退出原生全螢幕。</p>
    <p className="field-hint">依上述優先順序選擇查詢及執行方式；登入後仍須通過 PIN 唯讀核准與帳號權限，缺少必要查詢條件時改為手動執行。</p>
    <button type="button" className="primary-button" disabled={busy||!validIdle||!validPageSize||!validRefresh||!validFullscreen||(mode==="FIXED"&&!query)} onClick={()=>void save()}>儲存裝置預設</button>
    <p role="status">{message}</p>

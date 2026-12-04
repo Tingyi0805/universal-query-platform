@@ -38,6 +38,12 @@
 .workstation-pin[data-font-size] .workstation-result-pagination :is(label,select,button,span) { font-size:var(--hierarchy-text); }
 
 /* Full viewport layout is available without the browser's fullscreen permission. */
-.workstation-pin-expanded,.workstation-pin:fullscreen { position:fixed; inset:0; z-index:1000; width:100%; max-width:none; height:100%; overflow:auto; box-sizing:border-box; margin:0; background:var(--surface,#fff); }
+/* Outrank the later global .page-shell width/padding rules. */
+main.page-shell.workstation-pin-expanded,main.page-shell.workstation-pin:fullscreen {
+ position:fixed; inset:0; z-index:1000; width:100%; max-width:none; height:100%; max-height:none;
+ overflow:auto; box-sizing:border-box; margin:0; padding:16px 20px; background:var(--surface,#f4f7fb);
+}
+@media(max-width:600px){main.page-shell.workstation-pin-expanded,main.page-shell.workstation-pin:fullscreen{padding:12px;}}
+.workstation-fullscreen-status { font-size:var(--hierarchy-caption,14px); color:#64748b; overflow-wrap:anywhere; }
 .workstation-pin-fullscreen-controls,.workstation-fullscreen-controls { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .workstation-pin .workstation-fullscreen-controls label { flex-direction:row; align-items:center; flex-wrap:wrap; }

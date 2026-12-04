@@ -446,7 +446,7 @@ test("device fullscreen expands ordinary and hierarchy view, lock clears expande
  await expect(page.getByLabel("個人預設顯示模式")).toBeDisabled();
  await page.getByRole("button",{name:"開啟多層分頁查詢",exact:true}).click();
  const layer=page.getByRole("region",{name:"多層資料查詢"});
- await expect(layer.getByRole("button",{name:"瀏覽器全螢幕"})).toBeVisible();
+ await expect(layer.getByRole("button",{name:/^(瀏覽器全螢幕|退出全螢幕)$/})).toBeVisible();
  await layer.getByRole("button",{name:"鎖定工作站並切換人員"}).click();
  await expect(page.getByLabel("PIN",{exact:true})).toBeVisible();await expect(page.locator(".workstation-pin-expanded")).toHaveCount(0);
  await login(page,"B");await expect(page.locator(".workstation-pin-expanded")).toHaveCount(1);
@@ -542,4 +542,23 @@ test("PIN touch inputs provide appropriate keyboards and calendar without persis
  await expect(page.getByLabel("PIN",{exact:true})).toBeVisible();await expect(search).toHaveCount(0);
  await login(page,"B");await page.getByLabel("查詢",{exact:true}).selectOption("4");await expect(page.getByLabel("病區",{exact:true})).toHaveValue("");
  await expect(page.getByLabel("查詢日期",{exact:true})).toHaveValue("");
+});
+
+
+test("fixed device fullscreen fills the actual viewport even if native fullscreen is denied",async({page})=>{
+ await page.addInitScript(()=>{Object.defineProperty(Element.prototype,"requestFullscreen",{configurable:true,value:()=>Promise.reject(new DOMException("Synthetic denial","NotAllowedError"))});});
+ await page.setViewportSize({width:1440,height:900});
+ const state=await setup(page,false,true);state.deviceFullscreen={mode:"FIXED",enabled:true};
+ await login(page);
+ const root=page.locator("main.workstation-pin-expanded");
+ await expect(root).toBeVisible();
+ await expect(page.getByLabel("個人預設顯示模式")).toBeDisabled();
+ await expect(page.getByRole("status",{name:"目前顯示模式"})).toContainText("全螢幕滿版");
+ for(const [width,height] of [[1440,900],[360,800]]){
+  await page.setViewportSize({width,height});
+  await expect.poll(()=>root.evaluate(el=>{const r=el.getBoundingClientRect();return [Math.round(r.x),Math.round(r.y),Math.round(r.width),Math.round(r.height)];})).toEqual([0,0,width,height]);
+ }
+ await page.getByRole("button",{name:"鎖定／切換使用者"}).click();
+ await expect(page.getByLabel("PIN",{exact:true})).toBeVisible();await expect(root).toHaveCount(0);
+ await login(page,"B");await expect(root).toBeVisible();
 });
