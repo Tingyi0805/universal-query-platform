@@ -583,3 +583,11 @@ test("D6-3 second round persisted Enrollment explains UNVERIFIED and reads evide
  await expect(page.getByRole("button",{name:"核發／重新核發 合成裝置",exact:true})).toHaveCount(0);
  expect(state.writes).toHaveLength(0);await expect(panel.getByText("裝置名稱或精確 ID（輸入純數字 ID）",{exact:false})).toBeVisible();
 });
+
+
+test("Dashboard management has no suspended chart lab entry",async({page})=>{
+ await setup(page);
+ await expect(page.getByRole("link",{name:"返回首頁",exact:true})).toBeVisible();
+ await expect(page.getByRole("link",{name:/合成圖表實測區/})).toHaveCount(0);
+ await expect(page.locator('a[href*="chart-lab"]')).toHaveCount(0);
+});
