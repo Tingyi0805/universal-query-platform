@@ -592,3 +592,28 @@ test("PIN numeric touch keypad preserves nine-grid geometry and separate edit ke
  await field.click();await press("關閉數字鍵盤");await expect(panel).toHaveCount(0);
  await field.fill("42");await expect(field).toHaveValue("42");
 });
+
+
+test("PIN hierarchy text search uses the same nine-grid numeric mode with separate literal symbols",async({page})=>{
+ await page.setViewportSize({width:1000,height:1000});
+ const state=await setup(page,true,true);await login(page);await query(page);
+ await page.getByRole("button",{name:"開啟多層分頁查詢",exact:true}).click();
+ const field=page.getByLabel("本層搜尋",{exact:true});await field.click();
+ const panel=page.getByRole("group",{name:"觸控鍵盤：本層搜尋",exact:true});
+ const press=(name:string)=>panel.getByRole("button",{name,exact:true}).click();
+ await press("數字／符號");
+ const keys=panel.locator(".touch-query-keys.numeric").getByRole("button");
+ await expect(keys).toHaveText(["1","2","3","4","5","6","7","8","9","清除","0","⌫"]);
+ for(const width of [1000,360]){
+  await page.setViewportSize({width,height:1000});
+  await expect.poll(()=>keys.evaluateAll(elements=>{const b=elements.map(el=>el.getBoundingClientRect());return b.length===12&&b.every((r,i)=>r.height>=64&&Math.abs(r.x-b[i%3]!.x)<=2&&Math.abs(r.y-b[Math.floor(i/3)*3]!.y)<=2)&&b[0]!.x<b[1]!.x&&b[1]!.x<b[2]!.x&&b[0]!.y<b[3]!.y&&b[3]!.y<b[6]!.y&&b[6]!.y<b[9]!.y;})).toBe(true);
+  await expect.poll(()=>panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.getBoundingClientRect().right<=innerWidth+1)).toBe(true);
+ }
+ await press("0");await press("0");await press("1");await expect(field).toHaveValue("001");
+ await press("-");await press("2");await press(".");await press("3");await expect(field).toHaveValue("001-2.3");
+ await press("退格");await expect(field).toHaveValue("001-2.");
+ await press("空白");await press("英文字母");await press("A");await expect(field).toHaveValue("001-2. A");
+ await press("數字／符號");await press("清除");await expect(field).toHaveValue("");
+ await press("9");await press("完成");await expect(panel).toHaveCount(0);await expect(field).toHaveValue("9");
+ expect(state.hierarchyRequests.filter(r=>r.path.endsWith("/page"))).toHaveLength(0);
+});

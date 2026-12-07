@@ -34,3 +34,8 @@
 #root .touch-query-number-footer > button { min-width:0; min-height:48px; padding:6px 2px; }
 #root .touch-query-number-footer > button:not(.primary-button) { font-size:22px; }
 #root .touch-query-number-heading > button { min-height:44px; min-width:44px; padding:4px 10px; font-size:24px; line-height:1; }
+
+/* Text-search number mode uses the same large keypad; punctuation stays separate. */
+.touch-query-symbols { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; }
+#root .touch-query-symbols > button { min-width:0; min-height:48px; padding:6px 2px; font-size:20px; }
+.touch-query-number-footer.text-number-footer { grid-template-columns:repeat(2,minmax(0,1fr)); }
