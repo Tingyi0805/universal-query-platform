@@ -1,0 +1,29 @@
+/*
+TEST ENVIRONMENT ONLY. Requires 932. Existing rows use medium. No automatic
+execution by updater/runtime. Backup the verified existing test DB first.
+*/
+SET NOCOUNT ON;
+SET XACT_ABORT ON;
+IF @@SERVERNAME <> N'EINOV-VPN' OR DB_NAME() <> N'UniversalQueryPlatform'
+ THROW 51933,'PIN_QUERY_FONT_TEST_TARGET_MISMATCH',1;
+IF @@TRANCOUNT<>0 THROW 51933,'PIN_QUERY_FONT_EXTERNAL_TRANSACTION_NOT_ALLOWED',1;
+IF ISNULL(COL_LENGTH(N'uqp.UserPinQueryDefault',N'ExecutionMode'),-1)<>32
+ OR ISNULL(COL_LENGTH(N'uqp.WorkstationPinQueryDefault',N'ExecutionMode'),-1)<>32
+ THROW 51933,'PIN_QUERY_FONT_932_REQUIRED',1;
+BEGIN TRY
+ BEGIN TRANSACTION;
+ IF COL_LENGTH(N'uqp.WorkstationPinQueryDefault',N'FontSize') IS NULL
+  ALTER TABLE uqp.WorkstationPinQueryDefault ADD FontSize NVARCHAR(16) NOT NULL
+   CONSTRAINT DF_WorkstationPinQueryDefault_FontSize DEFAULT N'medium' WITH VALUES;
+ IF NOT EXISTS(SELECT 1 FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID(N'uqp.WorkstationPinQueryDefault') AND name=N'CK_WorkstationPinQueryDefault_FontSize')
+  EXEC(N'ALTER TABLE uqp.WorkstationPinQueryDefault WITH CHECK ADD CONSTRAINT CK_WorkstationPinQueryDefault_FontSize CHECK (FontSize COLLATE Latin1_General_100_BIN2 IN (N''small'',N''medium'',N''large'',N''extra-large''))');
+ IF NOT EXISTS(SELECT 1 FROM sys.columns WHERE object_id=OBJECT_ID(N'uqp.WorkstationPinQueryDefault') AND name=N'FontSize' AND max_length=32 AND system_type_id=231 AND is_nullable=0)
+ OR NOT EXISTS(SELECT 1 FROM sys.check_constraints WHERE parent_object_id=OBJECT_ID(N'uqp.WorkstationPinQueryDefault') AND name=N'CK_WorkstationPinQueryDefault_FontSize' AND is_disabled=0 AND is_not_trusted=0)
+ THROW 51933,'PIN_QUERY_FONT_SCHEMA_MISMATCH',1;
+ COMMIT;
+ SELECT N'PIN_QUERY_FONT_933_PASS' AS Result,@@SERVERNAME AS ServerName,DB_NAME() AS DatabaseName;
+END TRY
+BEGIN CATCH
+ IF XACT_STATE()<>0 ROLLBACK;
+ THROW;
+END CATCH;

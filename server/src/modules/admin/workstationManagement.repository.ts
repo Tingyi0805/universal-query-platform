@@ -1,6 +1,12 @@
 import { devicePendingInvalidationClause } from "../dashboard/dashboardDeviceCredentialWriters.js";
 import sql from "mssql";
+import {randomUUID} from "node:crypto";
+import {createDeviceSecret,hashPairingSecret} from "../auth/workstationCredential.service.js";
 import { getPlatformDbPool } from "../../config/database.js";
+import { env } from "../../config/env.js";
+import { parsePinPepper } from "../auth/pinVerifier.js";
+import { workstationPinSchemaSql } from "../auth/workstationPinSchema.js";
+import { allowedWorkstationUserSql } from "../auth/workstationSession.repository.js";
 import { listSharedWorkstations } from "./sharedWorkstation.repository.js";
 import {
   canDeleteUnusedWorkstation,
@@ -11,6 +17,7 @@ export type ManagementDeps = {
   transaction: (pool: sql.ConnectionPool) => sql.Transaction;
   request: (tx: sql.Transaction) => sql.Request;
   legacyList: typeof listSharedWorkstations;
+  pinRuntimeReady?: () => boolean;
 };
 const readinessSql = `SELECT CASE WHEN COL_LENGTH('uqp.SharedWorkstation','RetiredAtUtc') IS NOT NULL
  AND COL_LENGTH('uqp.SharedWorkstation','PurposeCode') IS NOT NULL
@@ -99,6 +106,29 @@ export function createWorkstationManagementRepository(deps: ManagementDeps) {
         WHERE SharedWorkstationId=@id AND RevokedAtUtc IS NULL AND ArchivedAtUtc IS NULL;`
           : ""
       }`);
+  }
+  function keepsPinPairing(w:any):boolean {
+    return Boolean(w.IsActive)&&Boolean(w.PinLoginEnabled)&&w.PurposeCode==="SHARED_QUERY"&&!w.RetiredAtUtc;
+  }
+  /** Preserve only currently valid device/pairing hashes, while moving their
+   * version forward so stale admin forms and existing PIN sessions fail closed.
+   * Grant expansion on an enabled PIN station requires a live SYSTEM_ADMIN. */
+  async function refreshPinGrants(tx:sql.Transaction,id:number,oldVersion:number,actor:number){
+    const admin=await deps.request(tx).input("actor",sql.BigInt,actor).query(`
+      SELECT u.Id FROM uqp.AppUser u WITH(HOLDLOCK)
+      WHERE u.Id=@actor AND u.IsActive=1 AND EXISTS(SELECT 1 FROM uqp.UserRole ur WITH(HOLDLOCK)
+        JOIN uqp.Role r WITH(HOLDLOCK) ON r.Id=ur.RoleId
+        WHERE ur.UserId=u.Id AND r.Code=N'SYSTEM_ADMIN' AND r.IsActive=1)`);
+    if(admin.recordset.length!==1)throw Error("WORKSTATION_PIN_ADMIN_REQUIRED");
+    const nextVersion=oldVersion+1;
+    if(!Number.isSafeInteger(nextVersion)||nextVersion>2147483647)throw Error("WORKSTATION_VERSION_STALE");
+    await deps.request(tx).input("id",sql.BigInt,id).input("oldVersion",sql.Int,oldVersion).input("nextVersion",sql.Int,nextVersion).query(`
+      UPDATE uqp.SharedWorkstation SET UpdatedAtUtc=SYSUTCDATETIME(),CredentialVersion=@nextVersion WHERE Id=@id AND CredentialVersion=@oldVersion;
+      IF @@ROWCOUNT<>1 THROW 51927,'WORKSTATION_VERSION_STALE',1;
+      UPDATE uqp.SharedWorkstationCredential SET CredentialVersion=@nextVersion
+        WHERE WorkstationId=@id AND IsRevoked=0 AND CredentialVersion=@oldVersion;
+      UPDATE uqp.SharedWorkstationSession SET RevokedAtUtc=SYSUTCDATETIME()
+        WHERE WorkstationId=@id AND RevokedAtUtc IS NULL;`);
   }
   async function list() {
     const p = await pool();
@@ -200,6 +230,64 @@ export function createWorkstationManagementRepository(deps: ManagementDeps) {
       });
     });
   }
+  async function setPinEnabled(id:number,input:{enabled:boolean;expectedVersion:number},actor:number){
+    return transaction(async tx=>{
+      const old=await workstation(tx,id,input.expectedVersion);
+      const admin=await deps.request(tx).input("actor",sql.BigInt,actor).query(`
+        SELECT u.Id FROM uqp.AppUser u WITH(HOLDLOCK)
+        WHERE u.Id=@actor AND u.IsActive=1 AND EXISTS(
+          SELECT 1 FROM uqp.UserRole ur WITH(HOLDLOCK)
+          JOIN uqp.Role r WITH(HOLDLOCK) ON r.Id=ur.RoleId
+          WHERE ur.UserId=u.Id AND r.Code=N'SYSTEM_ADMIN' AND r.IsActive=1)
+      `);
+      if(admin.recordset.length!==1)throw Error("WORKSTATION_PIN_ADMIN_REQUIRED");
+      if(input.enabled){
+        if(!old.IsActive||old.PurposeCode!=="SHARED_QUERY")throw Error("WORKSTATION_PURPOSE_INVALID");
+        if(!deps.pinRuntimeReady?.())throw Error("WORKSTATION_PIN_RUNTIME_REQUIRED");
+        try{await deps.request(tx).query(workstationPinSchemaSql);}
+        catch{throw Error("WORKSTATION_PIN_SCHEMA_REQUIRED");}
+        const eligible=await deps.request(tx).input("id",sql.BigInt,id).query(`
+          SELECT TOP(1) u.Id FROM uqp.AppUser u WITH(HOLDLOCK)
+          JOIN uqp.SharedWorkstation w WITH(HOLDLOCK) ON w.Id=@id
+          WHERE u.IsActive=1 AND u.AuthProvider=N'LOCAL' AND ${allowedWorkstationUserSql}
+        `);
+        if(eligible.recordset.length!==1)throw Error("WORKSTATION_PIN_AUDIENCE_REQUIRED");
+      }
+      if(Boolean(old.PinLoginEnabled)===input.enabled)return;
+      // Changing the PIN flag must invalidate old opaque credentials and all
+      // sessions, including when re-enabling a previously disabled workstation.
+      await invalidate(tx,id,false);
+      if(input.enabled)await deps.request(tx).input("id",sql.BigInt,id)
+        .query("UPDATE uqp.SharedWorkstation SET PinLoginEnabled=1,UpdatedAtUtc=SYSUTCDATETIME() WHERE Id=@id");
+      await audit(tx,actor,"WORKSTATION_PIN_ACCESS_CHANGED",{workstationId:id,enabled:input.enabled});
+    });
+  }
+  /** Replace any previous pairing/credential atomically; never return a device cookie secret. */
+  async function issuePinPairing(id:number,expectedVersion:number,actor:number){
+    return transaction(async tx=>{
+      const old=await workstation(tx,id,expectedVersion);
+      const admin=await deps.request(tx).input("actor",sql.BigInt,actor).query(`
+        SELECT u.Id FROM uqp.AppUser u WITH(HOLDLOCK)
+        WHERE u.Id=@actor AND u.IsActive=1 AND EXISTS(SELECT 1 FROM uqp.UserRole ur WITH(HOLDLOCK)
+          JOIN uqp.Role r WITH(HOLDLOCK) ON r.Id=ur.RoleId
+          WHERE ur.UserId=u.Id AND r.Code=N'SYSTEM_ADMIN' AND r.IsActive=1)`);
+      if(admin.recordset.length!==1)throw Error("WORKSTATION_PIN_ADMIN_REQUIRED");
+      if(!old.IsActive||!old.PinLoginEnabled||old.PurposeCode!=="SHARED_QUERY")throw Error("WORKSTATION_PURPOSE_INVALID");
+      if(!deps.pinRuntimeReady?.())throw Error("WORKSTATION_PIN_RUNTIME_REQUIRED");
+      try{await deps.request(tx).query(workstationPinSchemaSql);}catch{throw Error("WORKSTATION_PIN_SCHEMA_REQUIRED");}
+      const version=Number(old.CredentialVersion)+1;
+      if(!Number.isSafeInteger(version)||version>2147483647)throw Error("WORKSTATION_VERSION_STALE");
+      const credentialId=randomUUID(),secret=createDeviceSecret();
+      await deps.request(tx).input("id",sql.BigInt,id).input("version",sql.Int,version)
+        .input("credentialId",sql.UniqueIdentifier,credentialId).input("hash",sql.VarBinary(32),hashPairingSecret(secret)).query(`
+        UPDATE uqp.SharedWorkstation SET CredentialVersion=@version,UpdatedAtUtc=SYSUTCDATETIME() WHERE Id=@id;
+        UPDATE uqp.SharedWorkstationCredential SET IsRevoked=1,RevokedAtUtc=SYSUTCDATETIME() WHERE WorkstationId=@id AND IsRevoked=0;
+        UPDATE uqp.SharedWorkstationSession SET RevokedAtUtc=SYSUTCDATETIME() WHERE WorkstationId=@id AND RevokedAtUtc IS NULL;
+        INSERT INTO uqp.SharedWorkstationCredential(Id,WorkstationId,SecretHash,CredentialVersion) VALUES(@credentialId,@id,@hash,@version);`);
+      await audit(tx,actor,"WORKSTATION_PIN_PAIRING_ISSUED",{workstationId:id,credentialId,expiresInSeconds:600});
+      return {credentialId,secret,expiresInSeconds:600,credentialVersion:version};
+    });
+  }
   async function retire(id: number, version: number, actor: number) {
     return transaction(async (tx) => {
       await workstation(tx, id, version);
@@ -278,7 +366,7 @@ export function createWorkstationManagementRepository(deps: ManagementDeps) {
       expectedVersion: Number(row.CredentialVersion),
       workstation: { id:Number(row.Id),workstationCode:String(row.WorkstationCode),displayName:String(row.DisplayName),
         platformCode:String(row.PlatformCode),purposeCode:row.PurposeCode,sortOrder:Number(row.SortOrder),
-        isActive:Boolean(row.IsActive),retiredAtUtc:row.RetiredAtUtc??null,credentialVersion:Number(row.CredentialVersion) },
+        isActive:Boolean(row.IsActive),pinLoginEnabled:Boolean(row.PinLoginEnabled),retiredAtUtc:row.RetiredAtUtc??null,credentialVersion:Number(row.CredentialVersion) },
     };
   }
   async function saveGrants(
@@ -288,7 +376,7 @@ export function createWorkstationManagementRepository(deps: ManagementDeps) {
     sourceId?: number,
   ) {
     return transaction(async (tx) => {
-      await workstation(tx, id, input.expectedVersion);
+      const old=await workstation(tx, id, input.expectedVersion);
       let selected: Grants = input;
       if (sourceId !== undefined) {
         await workstation(tx, sourceId);
@@ -331,10 +419,12 @@ export function createWorkstationManagementRepository(deps: ManagementDeps) {
         INSERT INTO uqp.SharedWorkstationUser (WorkstationId,UserId,IsAllowed) SELECT @id,CONVERT(BIGINT,value),1 FROM OPENJSON(@users);
         DELETE FROM uqp.SharedWorkstationAudience WHERE WorkstationId=@id;
         INSERT INTO uqp.SharedWorkstationAudience (WorkstationId,AudienceId) SELECT @id,CONVERT(BIGINT,value) FROM OPENJSON(@audiences);`);
-      await invalidate(tx, id);
+      if(keepsPinPairing(old))await refreshPinGrants(tx,id,Number(old.CredentialVersion),actor);
+      else await invalidate(tx, id);
       await audit(tx, actor, "SHARED_WORKSTATION_GRANTS_UPDATED", {
         workstationId: id,
         sourceId: sourceId ?? null,
+        pairingPreserved:keepsPinPairing(old),
         ...selected,
       });
     });
@@ -358,7 +448,7 @@ export function createWorkstationManagementRepository(deps: ManagementDeps) {
         .request()
         .input("id", sql.BigInt, id)
         .query(
-          "SELECT IsActive,RetiredAtUtc,PurposeCode FROM uqp.SharedWorkstation WHERE Id=@id",
+          "SELECT IsActive,RetiredAtUtc,PurposeCode,PinLoginEnabled FROM uqp.SharedWorkstation WHERE Id=@id",
         )
     ).recordset[0];
     if (!w) throw new Error("WORKSTATION_NOT_FOUND");
@@ -391,7 +481,7 @@ export function createWorkstationManagementRepository(deps: ManagementDeps) {
         workstationEnabled: enabled,
       })),
       total: Number(sets[0]![0]?.total ?? 0),
-      pinLoginEnabled: false,
+      pinLoginEnabled: enabled&&Boolean(w.PinLoginEnabled),
     };
   }
   async function audiences(search: string, page: number, pageSize: number) {
@@ -510,10 +600,13 @@ export function createWorkstationManagementRepository(deps: ManagementDeps) {
           .request(tx)
           .input("id", sql.BigInt, id)
           .query(
-            "SELECT WorkstationId FROM uqp.SharedWorkstationAudience WHERE AudienceId=@id ORDER BY WorkstationId",
+            "SELECT wa.WorkstationId,w.IsActive,w.PinLoginEnabled,w.PurposeCode,w.RetiredAtUtc,w.CredentialVersion FROM uqp.SharedWorkstationAudience wa JOIN uqp.SharedWorkstation w WITH(UPDLOCK,HOLDLOCK) ON w.Id=wa.WorkstationId WHERE wa.AudienceId=@id ORDER BY wa.WorkstationId",
           )
       ).recordset;
-      for (const w of affected) await invalidate(tx, Number(w.WorkstationId));
+      for (const w of affected) {
+        if(keepsPinPairing(w))await refreshPinGrants(tx,Number(w.WorkstationId),Number(w.CredentialVersion),actor);
+        else await invalidate(tx,Number(w.WorkstationId));
+      }
       await audit(tx, actor, "WORKSTATION_AUDIENCE_UPDATED", {
         audienceId: id,
         kind: input.kind,
@@ -587,6 +680,8 @@ export function createWorkstationManagementRepository(deps: ManagementDeps) {
     list,
     create,
     metadata,
+    setPinEnabled,
+    issuePinPairing,
     retire,
     removeUnused,
     grants,
@@ -604,4 +699,5 @@ export const workstationManagement = createWorkstationManagementRepository({
   transaction: (p) => new sql.Transaction(p),
   request: (tx) => new sql.Request(tx),
   legacyList: listSharedWorkstations,
+  pinRuntimeReady:()=>{try{const origin=new URL(env.WORKSTATION_PIN_ORIGIN??"");parsePinPepper(env.WORKSTATION_PIN_PEPPER_ID,env.WORKSTATION_PIN_PEPPER);return env.WORKSTATION_PIN_RUNTIME&&origin.protocol==="https:"&&origin.origin===env.WORKSTATION_PIN_ORIGIN;}catch{return false;}},
 });

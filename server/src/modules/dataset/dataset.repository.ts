@@ -9,6 +9,8 @@ import { getPlatformDbPool } from "../../config/database.js";
 import { extractParameterNames } from "../../query/queryCompiler.js";
 import type { DatasetInput, DatasetRecord } from "./dataset.types.js";
 import { snapshotDatasetVersion } from "../version/version.repository.js";
+import type {ManagerDesignPreviewSnapshot} from "./datasetManagerDesignPreview.repository.js";
+import {decodeDatasetApprovalRevision,operationalRevisionEvent} from "./datasetManagementApproval.revision.js";
 
 async function requirePool() {
   const pool = await getPlatformDbPool();
@@ -97,6 +99,10 @@ export const createDatasetUpdater = (deps = {
   invalidateMetadata: invalidatePatientMetadata,
   listParameters: listDatasetParameters,
   audit: writeAuditEvent,
+  // Defer the delivery-dependent approval reader to runtime to avoid an ESM
+  // initialization cycle through queryDelivery -> dataset.service -> repository.
+  readManagerApproval: async (id:number,tx?:sql.Transaction):Promise<ManagerDesignPreviewSnapshot> =>
+    (await import("./datasetManagerDesignPreview.repository.js")).readManagerDesignPreviewApproval(id,tx),
 }) => async (id: number, input: DatasetInput, userId?: number,
   auditContext: { ipAddress?: string | null; userAgent?: string | null } = {}): Promise<void> => {
   const pool = await deps.getPool();
@@ -108,11 +114,40 @@ export const createDatasetUpdater = (deps = {
     // policy and dependents. A stale client cannot supply its own "before" proof.
     let filterProof: ReturnType<typeof proveDatasetFilterChange> = null;
     const existing = await deps.createRequest(tx).input("id", sql.BigInt, id)
-      .query("SELECT SqlText, DataSourceId, IsArchived FROM uqp.Dataset WITH (UPDLOCK, HOLDLOCK) WHERE Id=@id");
+      .query("SELECT SqlText, DataSourceId, Name, Description, MaxRows, QueryTimeoutSec, IsActive, IsArchived, DefinitionRowVersion FROM uqp.Dataset WITH (UPDLOCK, HOLDLOCK) WHERE Id=@id");
     if (!existing.recordset.length) throw new Error("DATASET_NOT_FOUND");
     if (existing.recordset[0].IsArchived) throw new Error("DATASET_ARCHIVED");
-    if (existing.recordset.length &&
-        (String(existing.recordset[0].SqlText) !== input.sqlText || Number(existing.recordset[0].DataSourceId) !== input.dataSourceId)) {
+    // Approval of one SQL definition cannot authorize a different SQL or source.
+    // Derive this decision from the locked database row, never from the client.
+    const previous = existing.recordset[0];
+    const sqlChanged = String(previous.SqlText) !== input.sqlText ||
+      Number(previous.DataSourceId) !== input.dataSourceId;
+    const executionChanged = sqlChanged || Number(previous.MaxRows) !== input.maxRows ||
+      (previous.QueryTimeoutSec == null ? null : Number(previous.QueryTimeoutSec)) !== input.queryTimeoutSec;
+    const presentationChanged = String(previous.Name) !== input.name ||
+      (previous.Description == null ? null : String(previous.Description)) !== input.description;
+    if (!executionChanged && !presentationChanged) {
+      await tx.commit();
+      return;
+    }
+    // Preserve a manager's existing internal approval only for a proved
+    // non-expanding operational update. All other changes still deactivate
+    // and unpublish. Legacy disclosure/masking/public grants are never renewed.
+    let retainedApproval:ManagerDesignPreviewSnapshot|null=null;
+    const previousMaxRows=Number(previous.MaxRows);
+    if(!sqlChanged&&Boolean(previous.IsActive)&&Number.isSafeInteger(userId)&&userId!>0&&
+      Number.isSafeInteger(previousMaxRows)&&previousMaxRows>0&&Number.isSafeInteger(input.maxRows)&&input.maxRows>0&&input.maxRows<=previousMaxRows){
+      try{
+        const approval=await deps.readManagerApproval(id,tx);
+        if(approval.datasetId!==id||approval.definitionVersion!==decodeDatasetApprovalRevision(previous.DefinitionRowVersion)||
+          approval.managerApproval.dataSourceId!==input.dataSourceId)throw Error("DATASET_OPERATIONAL_REVISION_CONFLICT");
+        retainedApproval=approval;
+      }catch(error){
+        if(!(error instanceof Error)||!["DATASET_NOT_AVAILABLE","MANAGER_PREVIEW_LEGACY_PROTECTION_REQUIRED","MANAGER_PREVIEW_APPROVAL_REQUIRED"].includes(error.message))throw error;
+      }
+    }
+    const definitionChanged = retainedApproval===null;
+    if (sqlChanged) {
       const protectedRules = await deps.createRequest(tx).input("id", sql.BigInt, id)
         .query("SELECT ColumnName FROM uqp.DatasetSensitiveColumn WITH (HOLDLOCK) WHERE DatasetId=@id");
       if (protectedRules.recordset.length) {
@@ -168,12 +203,12 @@ export const createDatasetUpdater = (deps = {
       .input("sqlText", sql.NVarChar(sql.MAX), input.sqlText)
       .input("maxRows", sql.Int, input.maxRows)
       .input("queryTimeoutSec", sql.Int, input.queryTimeoutSec)
-      .input("isActive", sql.Bit, input.isActive)
+      .input("definitionChanged", sql.Bit, definitionChanged)
       .query(`
         UPDATE uqp.Dataset SET
           Name=@name, Description=@description, DataSourceId=@dataSourceId,
           SqlText=@sqlText, MaxRows=@maxRows, QueryTimeoutSec=@queryTimeoutSec,
-          IsActive=@isActive, UpdatedAtUtc=SYSUTCDATETIME()
+          IsActive=CASE WHEN @definitionChanged=1 THEN 0 ELSE IsActive END, UpdatedAtUtc=SYSUTCDATETIME()
         WHERE Id=@id AND IsArchived=0;
         SELECT @@ROWCOUNT AS Affected;
       `);
@@ -186,7 +221,23 @@ export const createDatasetUpdater = (deps = {
       throw new Error("DATASET_NOT_FOUND");
     }
 
-    await deps.createRequest(tx)
+    if(retainedApproval){
+      const after=await deps.createRequest(tx).input("id",sql.BigInt,id)
+        .query("SELECT DefinitionRowVersion FROM uqp.Dataset WITH (UPDLOCK, HOLDLOCK) WHERE Id=@id AND IsActive=1 AND IsArchived=0");
+      const definitionVersion=decodeDatasetApprovalRevision(after.recordset[0]?.DefinitionRowVersion);
+      if(after.recordset.length!==1||!definitionVersion||definitionVersion<=retainedApproval.definitionVersion)throw Error("DATASET_OPERATIONAL_REVISION_CONFLICT");
+      const anchor=retainedApproval.managerApproval;
+      const auditId=await deps.audit({eventType:operationalRevisionEvent,userId,datasetId:id,status:"SUCCESS",
+        parameters:{approvalDecisionId:anchor.decisionId,approvedDefinitionVersion:anchor.approvedDefinitionVersion??retainedApproval.definitionVersion,
+          previousDefinitionVersion:retainedApproval.definitionVersion,definitionVersion,dataSourceId:anchor.dataSourceId,
+          sourceConfigurationVersion:anchor.sourceConfigurationVersion,previousMaxRows,maxRows:input.maxRows},...auditContext},tx);
+      if(!Number.isSafeInteger(auditId)||auditId<=0)throw Error("DATASET_OPERATIONAL_REVISION_AUDIT_REQUIRED");
+      // Read the actual committed-candidate evidence before committing. A
+      // missing or ambiguous proof rolls the change back.
+      const verified=await deps.readManagerApproval(id,tx);
+      if(verified.definitionVersion!==definitionVersion||verified.managerApproval.decisionId!==anchor.decisionId)
+        throw Error("DATASET_OPERATIONAL_REVISION_CONFLICT");
+    }else await deps.createRequest(tx)
       .input("datasetId", sql.BigInt, id)
       .query(`
         UPDATE uqp.QueryDefinition
@@ -194,7 +245,10 @@ export const createDatasetUpdater = (deps = {
             PublishedAtUtc=NULL,
             PublishedByUserId=NULL,
             UpdatedAtUtc=SYSUTCDATETIME()
-        WHERE DatasetId=@datasetId AND IsPublished=1
+        WHERE IsPublished=1 AND (DatasetId=@datasetId OR EXISTS (
+          SELECT 1 FROM uqp.DatasetParameter p
+          WHERE p.DatasetId=uqp.QueryDefinition.DatasetId AND p.LookupDatasetId=@datasetId
+        ))
       `);
 
     if (filterProof) await deps.audit({ eventType: "DATASET_SQL_FILTER_UPDATED", userId, datasetId: id,

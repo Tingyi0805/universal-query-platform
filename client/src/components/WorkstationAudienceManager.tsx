@@ -105,7 +105,7 @@ export function WorkstationAudienceManager({
     if (
       !loaded ||
       !window.confirm(
-        "成員異動會更新所有相關工作站允許名單並撤銷憑證與 Session，確定儲存？",
+        "成員異動會更新相關工作站授權並撤銷 Session；已啟用 PIN 的共用查詢工作站保留配對，其他工作站沿用原憑證撤銷規則。確定儲存？",
       )
     )
       return;

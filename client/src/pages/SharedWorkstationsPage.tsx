@@ -10,6 +10,7 @@ import { apiRequest } from "../api/client";
 import { useAuth } from "../auth/AuthContext";
 import { normalizeIds } from "../security/ids";
 import { WorkstationAudienceManager } from "../components/WorkstationAudienceManager";
+import {WorkstationQueryDefaultsPanel} from "../components/WorkstationQueryDefaultsPanel";
 import "./AdminUsersPage.css";
 import "./WorkstationManagement.css";
 type Workstation = {
@@ -20,6 +21,7 @@ type Workstation = {
   purposeCode: "SHARED_QUERY" | "DASHBOARD";
   sortOrder: number;
   isActive: boolean;
+  pinLoginEnabled?:boolean;
   retiredAtUtc: string | null;
   credentialVersion: number;
 };
@@ -74,6 +76,9 @@ export function SharedWorkstationsPage() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [pairing,setPairing]=useState<{id:number;token:string}|null>(null);
+  const pairingEpoch=useRef(0);
+  useEffect(()=>{const clear=()=>{pairingEpoch.current++;setPairing(null);};clear();window.addEventListener("uqp-interactive-clear",clear);window.addEventListener("pagehide",clear);return()=>{pairingEpoch.current++;window.removeEventListener("uqp-interactive-clear",clear);window.removeEventListener("pagehide",clear);};},[accessToken,selected]);
   const [copyId, setCopyId] = useState("");
   const [deviceId, setDeviceId] = useState("");
   const [devices, setDevices] = useState<
@@ -170,6 +175,7 @@ export function SharedWorkstationsPage() {
   }, [selected, ready, effectivePage, effectiveSearch, accessToken, items]);
   async function select(w: Workstation) {
     const sequence = ++selection.current;
+    pairingEpoch.current++;setPairing(null);
     setSelected(w.id);
     setGrantLoading(true);
     setGrantReady(false);
@@ -235,6 +241,7 @@ export function SharedWorkstationsPage() {
     success: string,
   ) {
     setBusy(true);
+    pairingEpoch.current++;setPairing(null);
     setError("");
     setNotice("");
     try {
@@ -265,6 +272,16 @@ export function SharedWorkstationsPage() {
       setBusy(false);
     }
   }
+  async function issuePairing(){
+    if(!item||!item.pinLoginEnabled||busy||!grantReady)return;
+    const id=item.id,seq=++pairingEpoch.current;
+    if(!window.confirm("確認核發／更換工作站配對憑證？此操作將立即撤銷所有舊憑證與 Session，原裝置須重新配對。新憑證只顯示一次，10 分鐘內限使用一次。"))return;
+    setBusy(true);setPairing(null);setError("");setNotice("");
+    try{
+      const issued=await apiRequest<{credentialId:string;secret:string;credentialVersion:number}>(`/admin/shared-workstations/${id}/pin-pairing`,{method:"POST",body:JSON.stringify({expectedVersion:grants.expectedVersion,confirmReplacement:true})},accessToken,()=>seq===pairingEpoch.current);
+      if(seq===pairingEpoch.current){setPairing({id,token:`${issued.credentialId}.${issued.secret}`});setGrants(old=>({...old,expectedVersion:issued.credentialVersion}));setItems(old=>old.map(w=>w.id===id?{...w,credentialVersion:issued.credentialVersion}:w));}
+    }catch(e){if(seq===pairingEpoch.current)setError(e instanceof Error?e.message:"憑證核發失敗。");}finally{setBusy(false);}
+  }
   function toggle(
     key: "userIds" | "departmentIds" | "groupIds",
     id: number,
@@ -283,7 +300,7 @@ export function SharedWorkstationsPage() {
       !grantReady ||
       grantLoading ||
       !window.confirm(
-        "儲存將撤銷此工作站的憑證與 Session，PIN 登入仍保持停用。確定繼續？",
+        item.pinLoginEnabled&&item.purposeCode==="SHARED_QUERY"?"儲存將更新員工名單並鎖定目前 Session，保留已配對裝置；使用者需重新輸入 PIN。確定繼續？":"儲存將撤銷此工作站的憑證與 Session。確定繼續？",
       )
     )
       return;
@@ -338,7 +355,7 @@ export function SharedWorkstationsPage() {
       <div className="page-toolbar">
         <div>
           <h1>工作站管理</h1>
-          <p>授權名單不會增加員工的角色權限。工作站 PIN 登入仍未啟用。</p>
+          <p>授權名單不會增加員工的角色權限。共用查詢工作站須獨立核准啟用 PIN。</p>
         </div>
         <Link to="/" className="secondary-button link-button">
           返回首頁
@@ -383,17 +400,19 @@ export function SharedWorkstationsPage() {
           <label>
             裝置平台
             <select
+              aria-label="裝置平台"
               value={platform}
               onChange={(e) => setPlatform(e.target.value)}
             >
               {["UNKNOWN", "WINDOWS", "ANDROID", "IOS"].map((p) => (
-                <option key={p}>{p}</option>
+                <option key={p} value={p}>{p==="UNKNOWN"?"未指定":p==="WINDOWS"?"Windows":p==="ANDROID"?"Android":"iOS"}</option>
               ))}
             </select>
           </label>
           <label>
             新增工作站用途
             <select
+              aria-label="新增工作站用途"
               value={createPurpose}
               onChange={(e) =>
                 setCreatePurpose(e.target.value as typeof createPurpose)
@@ -453,7 +472,7 @@ export function SharedWorkstationsPage() {
                   <span className="workstation-item-meta">
                     <span>{w.workstationCode}</span>
                     <span>{w.purposeCode === "DASHBOARD" ? "Dashboard 播放裝置" : "共用查詢工作站"}</span>
-                    <span>{w.platformCode}</span>
+                    <span>{w.platformCode==="UNKNOWN"?"未指定":w.platformCode}</span>
                   </span>
                 </button>
               );
@@ -581,6 +600,21 @@ export function SharedWorkstationsPage() {
               刪除未使用工作站
             </button>
           </div>
+          {ready&&item.purposeCode==="SHARED_QUERY"&&!item.retiredAtUtc&&<section className="workstation-pin-admin" aria-label="共用工作站 PIN 登入">
+            <h3>共用工作站 PIN 登入</h3>
+            <p className="field-hint">工作站登入入口：<code>{window.location.origin}/workstation</code>。請使用另一個瀏覽器或專用設定檔，以免管理者登入被清除。</p>
+            <div className="touch-actions"><a className="secondary-button link-button" href="/workstation" target="_blank" rel="noopener noreferrer">開啟 PIN 登入入口</a><button className="secondary-button" type="button" onClick={()=>{void navigator.clipboard.writeText(window.location.origin+"/workstation").then(()=>setNotice("已複製工作站登入網址。")).catch(()=>setError("無法複製，請手動選取上方網址。"));}}>複製登入網址</button></div>
+            <p>狀態：{item.pinLoginEnabled?"已啟用":"停用"}。請先儲存員工授權，再核准 PIN 登入。已啟用的共用查詢工作站修改授權時保留配對，鎖定舊 Session。</p>
+            <div className="touch-actions">
+              <button type="button" disabled={!grantReady||busy||(!item.isActive&&!item.pinLoginEnabled)} onClick={()=>{
+                if(window.confirm("變更 PIN 登入狀態會撤銷舊配對憑證與 Session，確定繼續？"))void action(`/admin/shared-workstations/${item.id}/pin-access`,"PUT",{enabled:!item.pinLoginEnabled,expectedVersion:grants.expectedVersion},"工作站 PIN 登入設定已更新。");
+              }}>{item.pinLoginEnabled?"停用 PIN 登入":"核准啟用 PIN 登入"}</button>
+              <button type="button" disabled={!grantReady||busy||!item.pinLoginEnabled} onClick={()=>void issuePairing()}>核發／更換工作站配對憑證</button>
+            </div>
+            {pairing?.id===item.id&&<div role="status"><label>工作站配對憑證（僅此次顯示）<input readOnly value={pairing.token} autoComplete="off" spellCheck={false}/></label>
+              <p>請在 10 分鐘內於核准裝置完成一次配對，使用後即失效；完成後清除此畫面。</p><button type="button" onClick={()=>setPairing(null)}>清除配對憑證</button></div>}
+          </section>}
+          {ready&&item.purposeCode==="SHARED_QUERY"&&!item.retiredAtUtc&&<WorkstationQueryDefaultsPanel key={item.id} id={item.id} accessToken={accessToken}/>}
           {grantLoading ? (
             <p>授權載入中…</p>
           ) : (
@@ -738,7 +772,7 @@ export function SharedWorkstationsPage() {
                     onClick={() => {
                       if (
                         window.confirm(
-                          "複製會取代此工作站授權並撤銷現有憑證與 Session。確定繼續？",
+                          item.pinLoginEnabled&&item.purposeCode==="SHARED_QUERY"?"複製會取代員工授權並鎖定 Session，保留已配對裝置。確定繼續？":"複製會取代此工作站授權並撤銷現有憑證與 Session。確定繼續？",
                         )
                       )
                         void action(
@@ -770,7 +804,7 @@ export function SharedWorkstationsPage() {
               <h3>有效權限預覽（已儲存設定）</h3>
               <p>
                 部門、群組與個人授權取聯集，只包含啟用員工；實際 API 仍檢查既有
-                RBAC。PIN 登入未啟用。
+                RBAC。PIN 登入{item.pinLoginEnabled?"已啟用":"未啟用"}。
               </p>
               <label>
                 搜尋有效授權

@@ -91,7 +91,7 @@ test("server-proven JWT expiry clears data without waiting for a page request", 
 test("snapshot deadlines clear primary and supplemental data while replacement SQL response is pending",async({page})=>{
   const state=await setup(page);await shown(page);state.holdFresh=true;
   try {await page.clock.runFor(30000);await empty(page);expect(state.legacy).toBe(0);}
-  finally{state.holdFresh=false;state.releaseFresh();}
+  finally{state.holdFresh=false;state.releaseFresh();await page.context().unrouteAll({behavior:"wait"});}
 });
 
 test("background transition clears all patient data before browser timers can freeze",async({page})=>{
@@ -100,10 +100,8 @@ test("background transition clears all patient data before browser timers can fr
   await empty(page);await expect(page.getByRole("heading",{name:"Dashboard 播放已停止"})).toBeVisible();expect(state.legacy).toBe(0);
 });
 
-test("ordinary Query user plays server-enabled sealed CHART and clears it after approval revocation",async({page})=>{
- const state=await setup(page,true);const chart=page.getByRole("img",{name:"經授權之 Dashboard 彙總圖表"});
- await expect(chart).toBeVisible();expect(state.chartCalls.length).toBeGreaterThan(0);
- expect(state.chartCalls.every(x=>x.body===null&&x.authorization==="Bearer synthetic-user-session")).toBe(true);
- state.chartRevoked=true;await page.clock.runFor(30001);await expect(chart).toHaveCount(0);
- await expect(page.getByText("圖表未取得核准的彙總資料，停止顯示")).toBeVisible();expect([state.designer,state.device]).toEqual([0,0]);
+test("ordinary Query playback omits old CHART without projection or legacy fallback",async({page})=>{
+ const state=await setup(page,true);await shown(page);
+ await expect(page.getByRole("img",{name:"經授權之 Dashboard 彙總圖表"})).toHaveCount(0);
+ expect(state.chartCalls).toEqual([]);expect([state.designer,state.device,state.legacy]).toEqual([0,0,0]);
 });

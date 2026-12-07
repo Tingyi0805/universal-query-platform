@@ -114,8 +114,11 @@ export async function updateDataSource(
   input: Omit<DataSourceConfig, "password"> & { password?: string },
 ): Promise<void> {
   const pool = await requirePool();
-  const existing = await pool.request().input("id", sql.BigInt, id)
-    .query("SELECT EncryptedPassword, EncryptedOdbcConnectionString FROM uqp.DataSource WHERE Id=@id");
+  const tx = new sql.Transaction(pool);
+  await tx.begin(sql.ISOLATION_LEVEL.SERIALIZABLE);
+  try {
+  const existing = await new sql.Request(tx).input("id", sql.BigInt, id)
+    .query("SELECT * FROM uqp.DataSource WITH (UPDLOCK,HOLDLOCK) WHERE Id=@id");
   if (!existing.recordset[0]) throw new Error("DATASOURCE_NOT_FOUND");
 
   const encryptedPassword = input.password
@@ -136,7 +139,18 @@ export async function updateDataSource(
     throw new Error("ODBC_CONNECTION_STRING_REQUIRED");
   }
 
-  await pool.request()
+  const before = mapRow(existing.recordset[0]);
+  const changed = before.code !== input.code || before.name !== input.name ||
+    before.type !== input.type || before.host !== input.host || before.port !== input.port ||
+    before.databaseName !== input.databaseName || before.oracleServiceName !== input.oracleServiceName ||
+    before.oracleConnectionMode !== input.oracleConnectionMode || before.odbcConnectionMode !== input.odbcConnectionMode ||
+    before.odbcDsn !== input.odbcDsn || before.username !== input.username ||
+    before.connectionTimeoutSec !== input.connectionTimeoutSec || before.queryTimeoutSec !== input.queryTimeoutSec ||
+    before.encryptConnection !== input.encryptConnection || before.trustServerCertificate !== input.trustServerCertificate ||
+    before.isActive !== input.isActive || encryptedPassword !== String(existing.recordset[0].EncryptedPassword) ||
+    encryptedOdbcConnectionString !== (existing.recordset[0].EncryptedOdbcConnectionString ? String(existing.recordset[0].EncryptedOdbcConnectionString) : null);
+  if (!changed) { await tx.commit(); return; }
+  await new sql.Request(tx)
     .input("id", sql.BigInt, id)
     .input("code", sql.NVarChar(100), input.code)
     .input("name", sql.NVarChar(200), input.name)
@@ -170,6 +184,25 @@ export async function updateDataSource(
         IsActive=@isActive, UpdatedAtUtc=SYSUTCDATETIME()
       WHERE Id=@id
     `);
+  // The source configuration revision changed. Stop dependent Datasets and
+  // withdraw their publications atomically, including lookup-based Queries.
+  await new sql.Request(tx).input("id", sql.BigInt, id).query(`
+    UPDATE q SET IsPublished=0, PublishedAtUtc=NULL, PublishedByUserId=NULL,
+      UpdatedAtUtc=SYSUTCDATETIME()
+    FROM uqp.QueryDefinition q
+    JOIN uqp.Dataset d ON d.Id=q.DatasetId
+    WHERE q.IsPublished=1 AND (d.DataSourceId=@id OR EXISTS (
+      SELECT 1 FROM uqp.DatasetParameter p JOIN uqp.Dataset ld ON ld.Id=p.LookupDatasetId
+      WHERE p.DatasetId=q.DatasetId AND ld.DataSourceId=@id
+    ));
+    UPDATE uqp.Dataset SET IsActive=0, UpdatedAtUtc=SYSUTCDATETIME()
+    WHERE DataSourceId=@id AND IsActive=1 AND IsArchived=0;
+  `);
+  await tx.commit();
+  } catch (error) {
+    try { await tx.rollback(); } catch { /* preserve original failure */ }
+    throw error;
+  }
 }
 
 export async function deleteDataSource(id: number): Promise<void> {

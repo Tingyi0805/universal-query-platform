@@ -72,7 +72,8 @@ export async function verify927(
     CREATE TABLE uqp.PatientListDisclosure(Id bigint NOT NULL PRIMARY KEY);
     CREATE TABLE uqp.AuditLog(Id bigint NOT NULL PRIMARY KEY);
     CREATE TABLE uqp.DashboardDisplayDevice(Id bigint NOT NULL PRIMARY KEY);
-    CREATE TABLE uqp.SchemaMigration(FileName nvarchar(255) NOT NULL PRIMARY KEY);`);
+    CREATE TABLE uqp.SchemaMigration(FileName nvarchar(255) NOT NULL PRIMARY KEY);
+    CREATE TABLE uqp.SystemSetting(SettingKey nvarchar(100) NOT NULL PRIMARY KEY,SettingValue nvarchar(1000) NOT NULL,Description nvarchar(500) NULL,UpdatedAtUtc datetime2(0) NOT NULL DEFAULT SYSUTCDATETIME());`);
     for (const file of migrations) {
       const source = await readFile(new URL("../../../database/migrations/" + file, import.meta.url), "utf8");
       for (const batch of batches(source)) await pool.request().batch(batch);

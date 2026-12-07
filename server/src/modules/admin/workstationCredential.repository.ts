@@ -31,7 +31,7 @@ export async function issueDeviceCredential(workstationId: number):
       SELECT * FROM uqp.SharedWorkstation WITH (UPDLOCK, HOLDLOCK)
       WHERE Id=@id AND IsActive=1
     `);
-    if (!workstation.recordset.length || workstation.recordset[0].RetiredAtUtc) { await transaction.rollback(); return "NOT_FOUND"; }
+    if (!workstation.recordset.length || workstation.recordset[0].RetiredAtUtc || (workstation.recordset[0].PurposeCode==="SHARED_QUERY"&&workstation.recordset[0].PinLoginEnabled)) { await transaction.rollback(); return "NOT_FOUND"; }
     await new sql.Request(transaction).input("id", sql.UniqueIdentifier, id)
       .input("workstationId", sql.BigInt, workstationId)
       .input("secretHash", sql.VarBinary(32), hashDeviceSecret(secret))

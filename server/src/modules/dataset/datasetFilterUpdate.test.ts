@@ -8,15 +8,15 @@ import type { DatasetInput } from "./dataset.types.js";
 const base = 'SELECT A.NAME AS NAME, A.MRN AS MRN FROM SYNTHETIC_OPERATIONS A';
 const filtered = `${base} WHERE A.APP_DATE BETWEEN {{S_DATE}} AND {{EXAM_DATE}}`;
 function fixture() {
-  const original = { SqlText: base, DataSourceId: 3, IsArchived: false,
+  const original = { SqlText: base, DataSourceId: 3, Name: "Synthetic", Description: null as string | null, MaxRows: 100, QueryTimeoutSec: 10, IsActive: true, IsArchived: false,
     rules: [{ ColumnName: "NAME", SensitivityType: "NAME", DeviceMaskMode: "FULL" }], policyVersion: 7,
     approvals: { PRIMARY: "unchanged", EXTRA: "unchanged" }, parameters: { WARD: "unchanged" },
-    versions: [1], metadata: { hash: "old-proof" } as object | null, published: true, audits: [] as object[] };
+    definitionVersion:"0000000000000001", versions: [1], metadata: { hash: "old-proof" } as object | null, published: true, audits: [] as object[] };
   const state = { saved: structuredClone(original), staged: structuredClone(original), queries: [] as string[],
     primary: [] as { ParametersJson: string }[], extra: [] as { ParametersJson: string }[], lookups: false,
     definitions: ["S_DATE", "EXAM_DATE"].map(name => ({ ...syntheticParameter, name, dataType: "DATE" as const,
       controlType: "DATE" as const, defaultValue: "2026-10-27" as string | null })),
-    failure: "", deadlock: false, commits: 0, rollbacks: 0, snapshots: 0, invalidations: 0 };
+    managerApproved:false,failure: "", deadlock: false, commits: 0, rollbacks: 0, snapshots: 0, invalidations: 0 };
   const fail = (stage: string) => {
     if (state.failure === stage) throw Object.assign(new Error(`FAILED_${stage}`), state.deadlock ? { number: 1205 } : {});
   };
@@ -30,7 +30,7 @@ function fixture() {
       async query(text: string) {
         state.queries.push(text);
         if (text.includes("FROM uqp.Dataset WITH")) {
-          assert.match(text, /UPDLOCK, HOLDLOCK/); fail("read"); return { recordset: [structuredClone(state.staged)] };
+          assert.match(text, /UPDLOCK, HOLDLOCK/); fail("read"); return { recordset: [{...structuredClone(state.staged),DefinitionRowVersion:Buffer.from(state.staged.definitionVersion,"hex")}] };
         }
         if (text.includes("FROM uqp.DatasetSensitiveColumn")) {
           assert.match(text, /HOLDLOCK/); fail("rules"); return { recordset: state.staged.rules };
@@ -43,6 +43,10 @@ function fixture() {
         if (text.includes("LookupDatasetId=@id")) { assert.match(text, /HOLDLOCK/); fail("lookups"); return { recordset: state.lookups ? [{ DatasetId: 9 }] : [] }; }
         if (text.includes("UPDATE uqp.Dataset")) {
           fail("update"); state.staged.SqlText = String(values.sqlText); state.staged.DataSourceId = Number(values.dataSourceId);
+          state.staged.Name = String(values.name); state.staged.Description = values.description as string | null;
+          state.staged.MaxRows = Number(values.maxRows); state.staged.QueryTimeoutSec = Number(values.queryTimeoutSec);
+          if (values.definitionChanged) state.staged.IsActive = false;
+          state.staged.definitionVersion=(BigInt("0x"+state.staged.definitionVersion)+1n).toString(16).padStart(16,"0");
           return { recordset: [{ Affected: 1 }] };
         }
         if (text.includes("UPDATE uqp.QueryDefinition")) { fail("unpublish"); state.staged.published = false; return { recordset: [] }; }
@@ -57,8 +61,15 @@ function fixture() {
     },
     invalidateMetadata: async parent => { assert.equal(parent, tx); fail("invalidate"); state.invalidations++; state.staged.metadata = null; },
     listParameters: async (_id, parent) => { assert.equal(parent, tx); fail("parameters"); return structuredClone(state.definitions); },
+    readManagerApproval:async (id,parent)=>{
+      assert.equal(parent,tx);
+      if(!state.managerApproved)throw Error("MANAGER_PREVIEW_LEGACY_PROTECTION_REQUIRED");
+      return {datasetId:id,definitionVersion:state.staged.definitionVersion,sensitivityVersion:"0",patientAuditVersion:"0",policy:null,
+        patientAudit:{configured:false,enabled:false,patientKeyColumn:null},managerApproval:{decisionId:"10",approvedBy:"5",dataSourceId:3,sourceConfigurationVersion:"0000000000000009",approvedDefinitionVersion:"0000000000000001"}};
+    },
     audit: async (input, parent) => {
       assert.equal(parent, tx); fail("audit");
+      if(input.eventType==="DATASET_OPERATIONAL_REVISION"){state.staged.audits.push(input);return 99;}
       assert.equal(input.eventType, "DATASET_SQL_FILTER_UPDATED"); assert.equal(input.userId, 5); assert.equal(input.datasetId, 2);
       assert.equal(input.ipAddress, "192.0.2.1"); assert.equal(input.userAgent, "synthetic-agent");
       assert.deepEqual(input.parameters, { proof: "ROW_FILTER_REFINEMENT" });
@@ -132,9 +143,18 @@ test("database concurrency conflict is preserved and cannot commit a success aud
   const f = fixture(); f.state.failure = "update"; f.state.deadlock = true;
   await assert.rejects(f.save(), (e: any) => e.number === 1205); assert.equal(f.state.saved.audits.length, 0);
 });
-test("unchanged SQL display edit preserves prior behavior", async () => {
-  const f = fixture(); f.input.sqlText = base; await f.save();
-  assert.equal(f.state.invalidations, 0); assert.equal(f.state.saved.audits.length, 0); assert.equal(f.state.snapshots, 1);
+test("exact no-op preserves approved Dataset, publications and version", async () => {
+  const f = fixture(); f.input.sqlText = base; const before = structuredClone(f.state.saved); await f.save();
+  assert.deepEqual(f.state.saved, before); assert.equal(f.state.invalidations, 0); assert.equal(f.state.snapshots, 0);
+});
+for (const change of ["maxRows","queryTimeoutSec","name"] as const) test(`changed ${change} deactivates Dataset without SQL lineage changes`, async () => {
+  const f = fixture(); f.input.sqlText = base;
+  if (change === "maxRows") f.input.maxRows++;
+  else if (change === "queryTimeoutSec") f.input.queryTimeoutSec = 20;
+  else f.input.name = "Synthetic renamed";
+  await f.save();
+  assert.equal(f.state.saved.IsActive, false); assert.equal(f.state.saved.published, false);
+  assert.equal(f.state.invalidations, 0); assert.equal(f.state.snapshots, 1);
 });
 test("without sensitivity rules, existing general SQL editing stays available", async () => {
   const f = fixture(); f.state.saved.rules = []; f.input.sqlText = "SELECT 1 AS SYNTHETIC"; await f.save();
@@ -143,4 +163,19 @@ test("without sensitivity rules, existing general SQL editing stays available", 
 test("archived definition rejects before snapshot", async () => {
   const f = fixture(); f.state.saved.IsArchived = true;
   await assert.rejects(f.save(), /DATASET_ARCHIVED/); assert.equal(f.state.snapshots, 0);
+});
+
+for(const field of ["name","description","queryTimeoutSec","maxRows"] as const)test(`manager-approved non-expanding ${field} update preserves publication and appends compatible evidence`,async()=>{
+ const f=fixture();f.state.managerApproved=true;f.state.saved.rules=[];f.input.sqlText=base;
+ if(field==="name")f.input.name="Renamed";if(field==="description")f.input.description="Updated";if(field==="queryTimeoutSec")f.input.queryTimeoutSec=20;if(field==="maxRows")f.input.maxRows=50;
+ await f.save();assert.equal(f.state.saved.IsActive,true);assert.equal(f.state.saved.published,true);assert.equal(f.state.saved.audits.length,1);
+ assert.deepEqual((f.state.saved.audits[0] as any).parameters,{approvalDecisionId:"10",approvedDefinitionVersion:"0000000000000001",previousDefinitionVersion:"0000000000000001",definitionVersion:"0000000000000002",dataSourceId:3,sourceConfigurationVersion:"0000000000000009",previousMaxRows:100,maxRows:f.input.maxRows});
+});
+test("increased maximum rows never carries forward manager approval",async()=>{
+ const f=fixture();f.state.managerApproved=true;f.state.saved.rules=[];f.input.sqlText=base;f.input.maxRows=101;
+ await f.save();assert.equal(f.state.saved.IsActive,false);assert.equal(f.state.saved.published,false);assert.equal(f.state.saved.audits.length,0);
+});
+test("failed operational audit rolls back compatible definition and keeps original approval",async()=>{
+ const f=fixture();f.state.managerApproved=true;f.state.saved.rules=[];f.input.sqlText=base;f.input.maxRows=50;f.state.failure="audit";
+ const before=structuredClone(f.state.saved);await assert.rejects(f.save(),/FAILED_audit/);assert.deepEqual(f.state.saved,before);
 });

@@ -62,40 +62,14 @@ async function setup(page:Page,projection:unknown={
   return calls;
 }
 
-test("saved CHART in real Designer Dashboard uses only sealed server projection endpoint",async({page})=>{
-  test.setTimeout(45_000);
-  const calls=await setup(page);
-  await page.goto("/designer/dashboards/7/display?queryPreview=1");
-  await expect(page.getByRole("img",{name:"經授權之 Dashboard 彙總圖表"})).toBeVisible();
-  await expect(page.getByLabel("圖表圖例")).toContainText("診間 A");
-  await expect(page.locator(".dashboard-play-widget")).toHaveCount(1);
-  expect(calls.length).toBeGreaterThanOrEqual(1);
-  for(const call of calls)expect(call).toEqual({
-    path:"/api/dashboards/7/charts/v1/88/projection",method:"POST",
-    body:null,authorization:"Bearer designer-token-test",
-  });
-  // Existing Widget ConfigJson with spoofed approval/raw patient rows was
-  // not used to build chart data and was never sent to the read-only route.
+test("historical CHART is not rendered or projected even when old API is mocked as enabled",async({page})=>{
+ const calls=await setup(page);
+ for(const path of ["/designer/dashboards/7/display?queryPreview=1","/designer/dashboards/7/display"]){
+  await page.goto(path);
+  await expect(page.locator(".dashboard-display-profile-shell")).toBeVisible();
+  await expect(page.locator(".dashboard-play-widget")).toHaveCount(0);
+  await expect(page.getByRole("img",{name:"經授權之 Dashboard 彙總圖表"})).toHaveCount(0);
   await expect(page.getByText("FORBIDDEN_CONFIG_ROW")).toHaveCount(0);
-  await expect(page.getByText("PATIENT_ID")).toHaveCount(0);
-});
-
-test("untrusted server response is denied without showing row data in native playback",async({page})=>{
-  test.setTimeout(45_000);
-  const calls=await setup(page,{
-    chartType:"BAR",showLegend:true,
-    points:[{label:"診間 A",value:9}],rows:[{PATIENT_ID:"PRIVATE-001"}],
-  });
-  await page.goto("/designer/dashboards/7/display?queryPreview=1");
-  await expect(page.getByText("圖表未取得核准的彙總資料，停止顯示")).toBeVisible();
-  expect(calls.length).toBeGreaterThanOrEqual(1);
-  await expect(page.getByText("PRIVATE-001")).toHaveCount(0);
-  await expect(page.locator(".dashboard-saved-chart svg")).toHaveCount(0);
-});
-
-test("ordinary designer display path cannot request privileged Query preview projection",async({page})=>{
-  const calls=await setup(page);
-  await page.goto("/designer/dashboards/7/display");
-  await expect(page.getByText("圖表尚未獲准在此播放模式顯示")).toBeVisible();
-  expect(calls).toHaveLength(0);
+ }
+ expect(calls).toEqual([]);
 });

@@ -4,7 +4,7 @@ const original = { id: 10, datasetId: 2, name: "WARD", label: "測試病區設�
   placeholder: "測試", helpText: "synthetic", optionMode: "NONE", fixedOptionsJson: null,
   lookupDatasetId: null, lookupValueField: null, lookupLabelField: null };
 async function setup(page: Page, fail = false, sqlText = "SELECT {{WARD}}, {{NEW}}", dateParameter?: Partial<typeof original>) {
-  const state = { fail, parameters: [{ ...original, ...dateParameter }], previews: [] as any[], mutations: [] as { method: string; body: any }[] };
+  const state = { fail, active: true, parameters: [{ ...original, ...dateParameter }], previews: [] as any[], mutations: [] as { method: string; body: any }[] };
   await page.addInitScript(() => sessionStorage.setItem("uqp.auth", JSON.stringify({ accessToken: "synthetic-token",
     user: { id: 5, username: "synthetic", displayName: "測試", permissions: ["DESIGN_QUERY"] } })));
   await page.route(url => url.pathname.startsWith("/api/"), async route => {
@@ -16,11 +16,13 @@ async function setup(page: Page, fail = false, sqlText = "SELECT {{WARD}}, {{NEW
     if (path === "/api/datasets/2/parameters/sync") {
       state.mutations.push({ method: request.method(), body: request.postDataJSON() });
       state.parameters.push({ ...original, id: 11, name: "NEW", label: "NEW", displayOrder: 8 });
+      state.active = false;
       await route.fulfill({ json: { status: "OK" } }); return;
     }
     if (path === "/api/datasets/2/parameters") {
       if (request.method() === "PUT") {
         state.mutations.push({ method: request.method(), body: request.postDataJSON() });
+        state.active = false;
         await route.fulfill({ json: { status: "OK" } }); return;
       }
       if (state.fail) { await route.fulfill({ status: 500, json: { error: { code: "INTERNAL_SERVER_ERROR", message: "讀取失敗", requestId: "synthetic-request" } } }); return; }
@@ -30,8 +32,10 @@ async function setup(page: Page, fail = false, sqlText = "SELECT {{WARD}}, {{NEW
         unused: detected.length ? [] : ["WARD"] } } }); return;
     }
     if (path === "/api/datasets/datasource-options") { await route.fulfill({ json: { dataSources: [{ id: 4, name: "測試來源", type: "SQLSERVER" }] } }); return; }
-    if (path === "/api/datasets") { await route.fulfill({ json: { datasets: [{ id: 2, code: "SYNTHETIC", name: "測試 Dataset", sqlText, dataSourceId: 4,
-      dataSourceName: "測試來源", dataSourceType: "SQLSERVER", maxRows: 100, queryTimeoutSec: 10, isActive: true, isArchived: false }], total: 1, totalPages: 1 } }); return; }
+    const dataset = { id: 2, code: "SYNTHETIC", name: "測試 Dataset", sqlText, dataSourceId: 4,
+      dataSourceName: "測試來源", dataSourceType: "SQLSERVER", maxRows: 100, queryTimeoutSec: 10, isActive: state.active, isArchived: false };
+    if (path === "/api/datasets/2" && request.method()==="GET") { await route.fulfill({json:{dataset}}); return; }
+    if (path === "/api/datasets") { await route.fulfill({ json: { datasets: [dataset], total: 1, totalPages: 1 } }); return; }
     await route.fulfill({ json: { columns: [], version: 1, versions: [] } });
   });
   await page.goto("/designer/datasets");

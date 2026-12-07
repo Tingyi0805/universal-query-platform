@@ -568,7 +568,7 @@ for(const width of [345,360,768])test(`D6-3 settings wrap on a touch viewport ${
   })).toEqual([]);
   const button=panel.getByRole("button",{name:"建立未授權裝置",exact:true});await expect(button).toBeEnabled();await button.focus();await page.keyboard.press("Shift+Tab");await page.keyboard.press("Tab");await expect(button).toBeFocused();await expect(button).toHaveCSS("outline-style","solid");
   await expect(page.getByRole("region",{name:"裝置操作表格"})).toHaveCSS("overflow-x","visible");
-  const disabled=page.locator(".dashboard-designer-page button:disabled").first();await expect(disabled).toHaveCSS("border-top-style","dashed");
+  const disabled=page.locator(".dashboard-designer-page button:disabled").first();await expect(disabled).toBeDisabled();await expect(disabled).toHaveCSS("border-top-style","solid");await expect(disabled).toHaveCSS("opacity","0.55");await expect(disabled).toHaveCSS("cursor","not-allowed");
  }finally{await context.close();}
 });
 
@@ -582,4 +582,12 @@ test("D6-3 second round persisted Enrollment explains UNVERIFIED and reads evide
  await panel.getByRole("button",{name:"查詢 合成裝置 授權證據"}).click();await expect(panel).toContainText("目標 Cookie、來源 IP");
  await expect(page.getByRole("button",{name:"核發／重新核發 合成裝置",exact:true})).toHaveCount(0);
  expect(state.writes).toHaveLength(0);await expect(panel.getByText("裝置名稱或精確 ID（輸入純數字 ID）",{exact:false})).toBeVisible();
+});
+
+
+test("Dashboard management has no suspended chart lab entry",async({page})=>{
+ await setup(page);
+ await expect(page.getByRole("link",{name:"返回首頁",exact:true})).toBeVisible();
+ await expect(page.getByRole("link",{name:/合成圖表實測區/})).toHaveCount(0);
+ await expect(page.locator('a[href*="chart-lab"]')).toHaveCount(0);
 });

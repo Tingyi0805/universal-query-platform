@@ -106,7 +106,10 @@ function mockPool(results: unknown[][]) {
   } as unknown as sql.ConnectionPool;
   return { pool, statements, count: () => reads };
 }
-test("SQL-backed reader uses parameterized, exact single-row Widget and review lookup", async () => {
+test("SQL-backed reader uses parameterized, exact single-row Widget and review lookup", async (t) => {
+  // Keep the synthetic approval inside its fixed validity window. Production
+  // readers still validate against the real clock and SQL SYSUTCDATETIME().
+  t.mock.timers.enable({ apis: ["Date"], now });
   const mock = mockPool([[widget()], [review()]]);
   const trust = createDormantChartTrustReaders(async () => mock.pool);
   assert((await trust.readSavedWidget(7, 88))?.revision);
@@ -122,6 +125,10 @@ test("SQL-backed reader uses parameterized, exact single-row Widget and review l
     assert.match(statement,/IsImportant=1/);
   }
   assert.equal(mock.count(), 2);
+  t.mock.timers.setTime(new Date("2026-12-01T00:00:00.000Z").getTime());
+  const expired = mockPool([[review()]]);
+  const expiredTrust = createDormantChartTrustReaders(async () => expired.pool);
+  assert.equal(await expiredTrust.readPublicReview(scope, subject), null);
 });
 test("missing future catalog, duplicate approvals or database failures fail closed", async () => {
   const none = createDormantChartTrustReaders(async () => null);
