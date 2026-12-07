@@ -52,7 +52,7 @@ async function setup(page: Page, hierarchy=false, defaultsEnabled=false) {
     await route.fulfill({ status: 200, json: body }).catch(() => {});
   });
   await page.goto("/workstation");
-  await expect(page.getByRole("status")).toContainText("已鎖定");
+  await expect(page.getByRole("status",{name:"",exact:true})).toContainText("已鎖定");
   return state;
 }
 async function login(page: Page, username = "A") {
@@ -63,7 +63,7 @@ async function login(page: Page, username = "A") {
 }
 async function query(page: Page) {
   await page.getByLabel("查詢", { exact: true }).selectOption("4");
-  await expect(page.getByLabel("病區")).toBeVisible();
+  await expect(page.getByRole("textbox",{name:"病區",exact:true})).toBeVisible();
   await page.getByRole("button", { name: "執行查詢", exact: true }).click();
 }
 test("PIN login, query and A→B clear all A values before showing B; no credential storage", async ({ page }) => {
@@ -81,7 +81,7 @@ test("B verification failure leaves A cleared; no automatic PIN retry", async ({
   await expect(page.getByLabel("PIN", { exact: true })).toBeVisible(); state.failLogin = true;
   await page.getByRole("button",{name:"員工 B",exact:true}).click(); await page.getByLabel("PIN", { exact: true }).fill("837295");
   await page.getByRole("button", { name: "登入", exact: true }).click();
-  await expect(page.getByRole("status")).toContainText("無法登入"); expect(state.logins).toBe(2);
+  await expect(page.getByRole("status",{name:"",exact:true})).toContainText("無法登入"); expect(state.logins).toBe(2);
   await expect(page.getByText("A-ROOM-ONLY")).toHaveCount(0); await expect(page.getByLabel("PIN", { exact: true })).toHaveValue("");
 });
 test("late A query after identity clear cannot repopulate results", async ({ page }) => {
@@ -190,11 +190,11 @@ test("personal defaults follow the current user, do not execute automatically, a
  await login(page);
  const querySelect=page.getByLabel("查詢",{exact:true});
  await expect(querySelect).toHaveValue("4");
- await expect(page.getByLabel("病區")).toBeVisible();
+ await expect(page.getByRole("textbox",{name:"病區",exact:true})).toBeVisible();
  expect(state.executes).toBe(0);
  await querySelect.selectOption("5");
  await page.getByRole("button",{name:"設為個人預設",exact:true}).click();
- await expect(page.getByRole("status")).toContainText("已儲存個人預設");
+ await expect(page.getByRole("status",{name:"",exact:true})).toContainText("已儲存個人預設");
  expect(state.personal.A).toBe(5);
  await page.getByRole("button",{name:"鎖定／切換使用者"}).click();
  await login(page,"B");await expect(querySelect).toHaveValue("4");
@@ -202,7 +202,7 @@ test("personal defaults follow the current user, do not execute automatically, a
  await page.getByRole("button",{name:"鎖定／切換使用者"}).click();
  await login(page,"A");await expect(querySelect).toHaveValue("5");
  await page.getByRole("button",{name:"取消個人預設",exact:true}).click();
- await expect(page.getByRole("status")).toContainText("已取消個人預設");
+ await expect(page.getByRole("status",{name:"",exact:true})).toContainText("已取消個人預設");
  expect(state.personal.A).toBeNull();
 });
 test("device priority and fixed mode apply on next login, without automatic execution",async({page})=>{
@@ -220,19 +220,19 @@ test("personal auto execute runs once after login and does not carry to the next
  await login(page);
  await page.getByLabel("個人預設執行方式").selectOption("EXECUTE");
  await page.getByRole("button",{name:"設為個人預設",exact:true}).click();
- await expect(page.getByRole("status")).toContainText("已儲存個人預設");
+ await expect(page.getByRole("status",{name:"",exact:true})).toContainText("已儲存個人預設");
  expect(state.executes).toBe(0);
  await page.getByRole("button",{name:"鎖定／切換使用者"}).click();
  await login(page,"A");await expect(page.getByText("A-ROOM-ONLY")).toBeVisible();
  expect(state.executes).toBe(1);
  await page.getByRole("button",{name:"鎖定／切換使用者"}).click();
- await login(page,"B");await expect(page.getByLabel("病區")).toBeVisible();
+ await login(page,"B");await expect(page.getByRole("textbox",{name:"病區",exact:true})).toBeVisible();
  await expect(page.getByText("A-ROOM-ONLY")).toHaveCount(0);expect(state.executes).toBe(1);
 });
 test("device auto execute with missing required parameter waits for explicit submit",async({page})=>{
  const state=await setup(page,false,true);state.deviceExecution="EXECUTE";state.required=true;
- await login(page);await expect(page.getByRole("status")).toContainText("請先輸入");
- await page.getByLabel("病區").fill("WARD");
+ await login(page);await expect(page.getByRole("status",{name:"",exact:true})).toContainText("請先輸入");
+ await page.getByRole("textbox",{name:"病區",exact:true}).fill("WARD");
  expect(state.executes).toBe(0);
  await page.getByRole("button",{name:"執行查詢",exact:true}).click();
  await expect(page.getByText("A-ROOM-ONLY")).toBeVisible();expect(state.executes).toBe(1);
@@ -250,7 +250,7 @@ test("device auto hierarchy starts one authorized context and does not reopen af
 
 test("unavailable automatic hierarchy does not fall back to unrequested execution",async({page})=>{
  const state=await setup(page,false,true);state.deviceExecution="HIERARCHY";
- await login(page);await expect(page.getByRole("status")).toContainText("預設多層分頁查詢目前不可使用");
+ await login(page);await expect(page.getByRole("status",{name:"",exact:true})).toContainText("預設多層分頁查詢目前不可使用");
  expect(state.executes).toBe(0);expect(state.hierarchyRequests).toHaveLength(0);
  await expect(page.getByRole("button",{name:"執行查詢",exact:true})).toBeEnabled();
 });
@@ -283,7 +283,7 @@ test("PIN server context expiry clears rows without locking a still-valid sessio
  await expect(page.getByText("目前使用者：員工 A")).toBeVisible();
  await expect(page.getByRole("region",{name:"多層資料查詢"})).toHaveCount(0);
  await expect(page.getByText("A-ROOT-ONLY",{exact:true})).toHaveCount(0);
- await expect(page.getByRole("status")).toContainText("多層查詢已到期");
+ await expect(page.getByRole("status",{name:"",exact:true})).toContainText("多層查詢已到期");
  expect(state.locks).toBe(0);
  expect(state.hierarchyRequests.filter(r=>r.path.endsWith("/contexts")).length).toBe(1);
 });
