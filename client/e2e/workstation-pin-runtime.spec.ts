@@ -562,3 +562,33 @@ test("fixed device fullscreen fills the actual viewport even if native fullscree
  await expect(page.getByLabel("PIN",{exact:true})).toBeVisible();await expect(root).toHaveCount(0);
  await login(page,"B");await expect(root).toBeVisible();
 });
+
+
+test("PIN numeric touch keypad preserves nine-grid geometry and separate edit keys on desktop and phone",async({page})=>{
+ await page.setViewportSize({width:1000,height:1000});
+ const state=await setup(page,false,true);state.touchParameters=true;
+ await login(page);await page.getByLabel("查詢",{exact:true}).selectOption("4");
+ const field=page.getByLabel("筆數",{exact:true});await field.click();
+ const panel=page.getByRole("group",{name:"觸控鍵盤：筆數"});
+ const pad=panel.locator(".touch-query-keys.numeric"),keys=pad.getByRole("button");
+ await expect(keys).toHaveText(["1","2","3","4","5","6","7","8","9","清除","0","⌫"]);
+ for(const width of [1000,360]){
+  await page.setViewportSize({width,height:1000});
+  await expect.poll(()=>keys.evaluateAll(elements=>{
+   const boxes=elements.map(el=>el.getBoundingClientRect());
+   return boxes.length===12&&boxes.every((b,i)=>b.height>=64&&Math.abs(b.x-boxes[i%3]!.x)<=2&&Math.abs(b.y-boxes[Math.floor(i/3)*3]!.y)<=2)&&boxes[0]!.x<boxes[1]!.x&&boxes[1]!.x<boxes[2]!.x&&boxes[0]!.y<boxes[3]!.y&&boxes[3]!.y<boxes[6]!.y&&boxes[6]!.y<boxes[9]!.y;
+  })).toBe(true);
+  await expect.poll(()=>panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.getBoundingClientRect().right<=innerWidth+1)).toBe(true);
+ }
+ const press=(name:string)=>panel.getByRole("button",{name,exact:true}).click();
+ await press("1");await press("2");await press("0");await expect(field).toHaveValue("120");
+ await press("退格");await expect(field).toHaveValue("12");
+ await press("切換正負號");await expect(field).toHaveValue("-12");
+ await press("小數點");await press("5");await expect(field).toHaveValue("-12.5");
+ await press("切換正負號");await expect(field).toHaveValue("12.5");
+ await press("清除");await expect(field).toHaveValue("");
+ await press("9");await press("完成");await expect(panel).toHaveCount(0);await expect(field).toHaveValue("9");
+ expect(state.executes).toBe(0);
+ await field.click();await press("關閉數字鍵盤");await expect(panel).toHaveCount(0);
+ await field.fill("42");await expect(field).toHaveValue("42");
+});

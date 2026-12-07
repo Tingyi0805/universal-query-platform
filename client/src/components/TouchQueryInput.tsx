@@ -41,6 +41,7 @@ export function TouchQueryInput({label,ariaLabel,value,onChange,kind="text",requ
   let next=value,caret=a;
   if(key==="清除"){next="";caret=0;}
   else if(key==="⌫"){const start=a===b?Math.max(0,a-1):a;next=value.slice(0,start)+value.slice(b);caret=start;}
+  else if(isNumber&&key==="±"){const negative=value.startsWith("-");next=negative?value.slice(1):"-"+value;caret=Math.max(0,Math.min(next.length,a+(negative?-1:1)));}
   else {const k=key==="空白"?" ":key;next=value.slice(0,a)+k+value.slice(b);caret=a+k.length;}
   // Allow intermediate minus/decimal while editing; native pattern checks final value.
   if(isNumber&&!/^-?(?:[0-9]*(?:\.[0-9]*)?)$/.test(next))return;
@@ -59,7 +60,7 @@ export function TouchQueryInput({label,ariaLabel,value,onChange,kind="text",requ
   const d=utcDate(year,month+delta,1),y=d.getUTCFullYear();if(y<1||y>9999)return;
   setYear(y);setMonth(d.getUTCMonth()+1);
  }
- const keys=isNumber?["1","2","3","4","5","6","7","8","9","-","0","."]:numeric?["1","2","3","4","5","6","7","8","9","0","-","_",".","/","@","+",":",",","#","(",")"]:Array.from(upper?"QWERTYUIOPASDFGHJKLZXCVBNM":"qwertyuiopasdfghjklzxcvbnm");
+ const keys=isNumber?["1","2","3","4","5","6","7","8","9","清除","0","⌫"]:numeric?["1","2","3","4","5","6","7","8","9","0","-","_",".","/","@","+",":",",","#","(",")"]:Array.from(upper?"QWERTYUIOPASDFGHJKLZXCVBNM":"qwertyuiopasdfghjklzxcvbnm");
  const first=utcDate(year,month,1).getUTCDay(),days=utcDate(year,month+1,0).getUTCDate();
  const years=Array.from({length:201},(_,i)=>1900+i);if(!years.includes(year))years.push(year);years.sort((a,b)=>a-b);
  const inputType=kind==="date"?"date":kind==="datetime"?"datetime-local":"text";
@@ -74,7 +75,7 @@ export function TouchQueryInput({label,ariaLabel,value,onChange,kind="text",requ
    <button type="button" className="secondary-button touch-query-toggle" disabled={disabled} aria-expanded={active} aria-controls={active?panelId:undefined}
     aria-label={(isDate?"日期選擇":"觸控鍵盤")+"："+(ariaLabel??label)} onClick={()=>active?setOpen(false):show()}>{isDate?"日曆":"鍵盤"}</button>
   </div>
-  {active&&<div id={panelId} className="touch-query-panel" role="group" aria-label={(isDate?"觸控日曆":"觸控鍵盤")+"："+(ariaLabel??label)}>
+  {active&&<div id={panelId} className={"touch-query-panel"+(isNumber?" touch-query-number-panel":"")} role="group" aria-label={(isDate?"觸控日曆":"觸控鍵盤")+"："+(ariaLabel??label)}>
    {isDate?<><div className="touch-query-calendar-heading">
     <button type="button" className="secondary-button" aria-label="上個月" onClick={()=>shiftMonth(-1)}>‹</button>
     <select aria-label="選擇年份" value={year} onChange={e=>setYear(Number(e.target.value))}>{years.map(y=><option key={y} value={y}>{y} 年</option>)}</select>
@@ -85,9 +86,13 @@ export function TouchQueryInput({label,ariaLabel,value,onChange,kind="text",requ
     {Array.from({length:first},(_,i)=><span key={"blank"+i} aria-hidden="true"/>)}
     {Array.from({length:days},(_,i)=>{const d=String(year).padStart(4,"0")+"-"+pad(month)+"-"+pad(i+1);return <button type="button" key={d} className="secondary-button touch-query-day" aria-label={d} aria-pressed={datePart(value)===d} onClick={()=>pickDate(d)}>{i+1}</button>;})}
    </div>{kind==="datetime"&&<label className="touch-query-time">時間<input type="time" step={1} aria-label="選擇時間" value={timePart(value)} onChange={e=>{if(e.target.value)onChange((datePart(value)||today())+"T"+e.target.value);}}/></label>}
-   <div className="touch-query-actions"><button type="button" className="secondary-button" onClick={()=>{const d=today();setYear(Number(d.slice(0,4)));setMonth(Number(d.slice(5,7)));pickDate(d);}}>今天</button><button type="button" className="secondary-button" onClick={()=>pickDate("")}>清除</button><button type="button" className="primary-button" onClick={()=>setOpen(false)}>完成</button></div></>:<>
-    {!isNumber&&<div className="touch-query-actions"><button type="button" className="secondary-button" aria-pressed={!numeric} onClick={()=>setNumeric(false)}>英文字母</button><button type="button" className="secondary-button" aria-pressed={numeric} onClick={()=>setNumeric(true)}>數字／符號</button>{!numeric&&<button type="button" className="secondary-button" aria-pressed={upper} onClick={()=>setUpper(v=>!v)}>大小寫</button>}</div>}
-    <div className={"touch-query-keys"+(isNumber?" numeric":"")}>{keys.map(k=><button type="button" className="secondary-button" key={k} onPointerDown={e=>e.preventDefault()} onClick={()=>edit(k)}>{k}</button>)}</div>
+   <div className="touch-query-actions"><button type="button" className="secondary-button" onClick={()=>{const d=today();setYear(Number(d.slice(0,4)));setMonth(Number(d.slice(5,7)));pickDate(d);}}>今天</button><button type="button" className="secondary-button" onClick={()=>pickDate("")}>清除</button><button type="button" className="primary-button" onClick={()=>setOpen(false)}>完成</button></div></>:isNumber?<>
+    <div className="touch-query-number-heading"><strong>數字輸入</strong><button type="button" className="secondary-button" aria-label="關閉數字鍵盤" onClick={()=>setOpen(false)}>×</button></div>
+    <div className="touch-query-keys numeric">{keys.map(k=><button type="button" className={"secondary-button"+(k==="清除"||k==="⌫"?" touch-query-number-edit":"")} key={k} aria-label={k==="⌫"?"退格":undefined} onPointerDown={e=>e.preventDefault()} onClick={()=>edit(k)}>{k}</button>)}</div>
+    <div className="touch-query-number-footer"><button type="button" className="secondary-button" aria-label="切換正負號" onPointerDown={e=>e.preventDefault()} onClick={()=>edit("±")}>±</button><button type="button" className="secondary-button" aria-label="小數點" onPointerDown={e=>e.preventDefault()} onClick={()=>edit(".")}>.</button><button type="button" className="primary-button" onClick={()=>setOpen(false)}>完成</button></div>
+   </>:<>
+    {<div className="touch-query-actions"><button type="button" className="secondary-button" aria-pressed={!numeric} onClick={()=>setNumeric(false)}>英文字母</button><button type="button" className="secondary-button" aria-pressed={numeric} onClick={()=>setNumeric(true)}>數字／符號</button>{!numeric&&<button type="button" className="secondary-button" aria-pressed={upper} onClick={()=>setUpper(v=>!v)}>大小寫</button>}</div>}
+    <div className="touch-query-keys">{keys.map(k=><button type="button" className="secondary-button" key={k} onPointerDown={e=>e.preventDefault()} onClick={()=>edit(k)}>{k}</button>)}</div>
     <div className="touch-query-actions">{!isNumber&&<button type="button" className="secondary-button" onPointerDown={e=>e.preventDefault()} onClick={()=>edit("空白")}>空白</button>}<button type="button" className="secondary-button" aria-label="退格" onPointerDown={e=>e.preventDefault()} onClick={()=>edit("⌫")}>⌫</button><button type="button" className="secondary-button" onClick={()=>edit("清除")}>清除</button><button type="button" className="primary-button" onClick={()=>setOpen(false)}>完成</button></div>
     {!isNumber&&<small>中文請使用裝置原生輸入法；亦可使用實體鍵盤。</small>}
    </>}
