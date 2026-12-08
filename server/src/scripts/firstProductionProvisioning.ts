@@ -142,16 +142,136 @@ export async function transferAccounts(pool:sql.ConnectionPool,t:Target,source:s
   const r=new sql.Request(tx);r.input("source",sql.NVarChar(128),source);r.input("admin",sql.NVarChar(100),admin);
   // Source identifier has a strict ASCII identifier allowlist. All data stays in SQL.
   const src="["+source+"].uqp.AppUser";
-  const result:sql.IResult<{AccountCount:number;InactiveCount:number;AdminCount:number}>=await r.batch(
+  const result:sql.IResult<{AccountCount:number;InactiveCount:number;AdminCount:number}>=await r.query(
    "IF DB_ID(@source) IS NULL OR DB_ID(@source)=DB_ID() THROW 51999,'SOURCE_DATABASE_MISMATCH',1;\n"+
    "IF EXISTS(SELECT 1 FROM uqp.AppUser) OR EXISTS(SELECT 1 FROM uqp.UserRole) OR EXISTS(SELECT 1 FROM uqp.Dataset) OR EXISTS(SELECT 1 FROM uqp.QueryDefinition) OR EXISTS(SELECT 1 FROM uqp.DataSource) OR EXISTS(SELECT 1 FROM uqp.Dashboard) THROW 51999,'TARGET_NOT_PRISTINE',1;\n"+
    "SELECT Username COLLATE DATABASE_DEFAULT Username,DisplayName COLLATE DATABASE_DEFAULT DisplayName,PasswordHash COLLATE DATABASE_DEFAULT PasswordHash,AuthProvider COLLATE DATABASE_DEFAULT AuthProvider,IsActive INTO #UqpIdentity FROM "+src+" WITH(HOLDLOCK);\n"+
-   "IF EXISTS(SELECT 1 FROM #UqpIdentity WHERE AuthProvider<>N'LOCAL' OR (IsActive=1 AND (PasswordHash IS NULL OR LEN(PasswordHash)<>60 OR LEFT(PasswordHash,4) NOT IN(N'$2a$',N'$2b$',N'$2y$')))) THROW 51999,'SOURCE_ACCOUNTS_REQUIRE_REVIEW',1;\n"+
+   "IF EXISTS(SELECT 1 FROM #UqpIdentity WHERE AuthProvider<>N'LOCAL' OR (IsActive=1 AND (PasswordHash IS NULL OR DATALENGTH(PasswordHash)<>120 OR LEFT(PasswordHash,4) COLLATE Latin1_General_100_BIN2 NOT IN(N'$2a))) THROW 51999,'SOURCE_ACCOUNTS_REQUIRE_REVIEW',1;\n"+
+   "IF EXISTS(SELECT Username FROM #UqpIdentity GROUP BY Username HAVING COUNT(*)>1) THROW 51999,'SOURCE_USERNAME_COLLISION',1;\n"+
+   "IF (SELECT COUNT(*) FROM #UqpIdentity WHERE Username COLLATE Latin1_General_100_BIN2=@admin COLLATE Latin1_General_100_BIN2 AND IsActive=1 AND AuthProvider=N'LOCAL')<>1 THROW 51999,'ADMIN_NOT_ELIGIBLE',1;\n"+
+   "IF (SELECT COUNT(*) FROM uqp.Role WHERE Code=N'SYSTEM_ADMIN' AND IsActive=1 AND IsSystem=1)<>1 THROW 51999,'SYSTEM_ROLE_NOT_READY',1;\n"+
+   "INSERT uqp.AppUser(Username,DisplayName,PasswordHash,AuthProvider,IsActive) SELECT Username,DisplayName,PasswordHash,AuthProvider,IsActive FROM #UqpIdentity;\n"+
+   "IF EXISTS(SELECT CONVERT(varbinary(200),Username),CONVERT(varbinary(400),DisplayName),CONVERT(varbinary(510),PasswordHash),CONVERT(varbinary(60),AuthProvider),IsActive FROM #UqpIdentity EXCEPT SELECT CONVERT(varbinary(200),Username),CONVERT(varbinary(400),DisplayName),CONVERT(varbinary(510),PasswordHash),CONVERT(varbinary(60),AuthProvider),IsActive FROM uqp.AppUser) OR EXISTS(SELECT CONVERT(varbinary(200),Username),CONVERT(varbinary(400),DisplayName),CONVERT(varbinary(510),PasswordHash),CONVERT(varbinary(60),AuthProvider),IsActive FROM uqp.AppUser EXCEPT SELECT CONVERT(varbinary(200),Username),CONVERT(varbinary(400),DisplayName),CONVERT(varbinary(510),PasswordHash),CONVERT(varbinary(60),AuthProvider),IsActive FROM #UqpIdentity) THROW 51999,'ACCOUNT_COPY_MISMATCH',1;\n"+
+   "INSERT uqp.UserRole(UserId,RoleId) SELECT u.Id,r.Id FROM uqp.AppUser u CROSS JOIN uqp.Role r WHERE u.Username COLLATE Latin1_General_100_BIN2=@admin COLLATE Latin1_General_100_BIN2 AND r.Code=N'SYSTEM_ADMIN';\n"+
+   "IF (SELECT COUNT(*) FROM uqp.UserRole)<>1 THROW 51999,'ADMIN_MAPPING_MISMATCH',1;\n"+
+   "SELECT COUNT(*) AccountCount,COALESCE(SUM(CASE WHEN IsActive=0 THEN 1 ELSE 0 END),0) InactiveCount,(SELECT COUNT(*) FROM uqp.UserRole) AdminCount FROM uqp.AppUser; DROP TABLE #UqpIdentity;");
+  const counts=result.recordset?.[0];if(!counts||counts.AdminCount!==1||counts.AccountCount<1)fail("ACCOUNT_TRANSFER_VERIFICATION_FAILED");
+  await tx.commit();return counts;
+ }catch(e){if(!aborted)await tx.rollback().catch(()=>undefined);throw new Error("ACCOUNT_TRANSFER_FAILED_REVIEW_TARGET",{cause:e});}
+}
+async function main(){
+ const args=process.argv.slice(2),mode=args[0] as Mode;
+ if(!["preflight","initialize","transfer"].includes(mode)||args.length!==(mode==="preflight"?1:2)||mode!=="preflight"&&args[1]!=="--confirm")fail("EXPLICIT_MODE_REQUIRED");
+ const e=process.env,t:Target={server:e.UQP_FIRST_EXPECTED_SERVER??"",database:e.UQP_FIRST_TARGET_DB??"",login:e.UQP_FIRST_INSTALL_LOGIN??""};
+ requireTarget(t);
+ if(!e.UQP_FIRST_CONNECT_HOST||!e.UQP_FIRST_INSTALL_PASSWORD)fail("EXPLICIT_CONNECTION_REQUIRED");
+ if(mode!=="preflight"&&(e.UQP_FIRST_APPROVAL!=="I_APPROVE_NEW_DATABASE_ONLY"||e.UQP_FIRST_BACKUP_VERIFIED!=="YES"))fail("EXPLICIT_APPROVAL_BACKUP_REQUIRED");
+ if(mode==="transfer"&&e.UQP_FIRST_AUTH_ROTATION_PLANNED!=="YES")fail("JWT_ROTATION_PLAN_REQUIRED");
+ const port=Number(e.UQP_FIRST_CONNECT_PORT??"1433");if(!Number.isInteger(port)||port<1||port>65535)fail("INVALID_PORT");
+ const pool=await new sql.ConnectionPool({server:e.UQP_FIRST_CONNECT_HOST,port,user:t.login,password:e.UQP_FIRST_INSTALL_PASSWORD,database:t.database,options:{encrypt:true,trustServerCertificate:e.UQP_FIRST_TRUST_CERTIFICATE==="YES"},requestTimeout:120000,pool:{min:0,max:2}}).connect();
+ try{
+  if(mode==="preflight"){await attest(pool.request(),t);await empty(pool.request());console.log("UQP_FIRST_EMPTY_TARGET_READY");}
+  else if(mode==="initialize")console.log("UQP_FIRST_INITIALIZE_PASS:ledger="+await initializeFresh(pool,t));
+  else console.log("UQP_FIRST_ACCOUNTS_PASS:"+JSON.stringify(await transferAccounts(pool,t,e.UQP_FIRST_SOURCE_DB??"",e.UQP_FIRST_ADMIN_USERNAME??"")));
+ }finally{await pool.close();}
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main().catch(e=>{console.error(e instanceof Error&&/^[A-Z0-9_:.-]+$/i.test(e.message)?e.message:"UQP_FIRST_PROVISIONING_FAILED");process.exitCode=1;});
+,N'$2b))) THROW 51999,'SOURCE_ACCOUNTS_REQUIRE_REVIEW',1;\n"+
    "IF EXISTS(SELECT Username FROM #UqpIdentity GROUP BY Username HAVING COUNT(*)>1) THROW 51999,'SOURCE_USERNAME_COLLISION',1;\n"+
    "IF (SELECT COUNT(*) FROM #UqpIdentity WHERE Username=@admin AND IsActive=1 AND AuthProvider=N'LOCAL')<>1 THROW 51999,'ADMIN_NOT_ELIGIBLE',1;\n"+
    "IF (SELECT COUNT(*) FROM uqp.Role WHERE Code=N'SYSTEM_ADMIN' AND IsActive=1 AND IsSystem=1)<>1 THROW 51999,'SYSTEM_ROLE_NOT_READY',1;\n"+
    "INSERT uqp.AppUser(Username,DisplayName,PasswordHash,AuthProvider,IsActive) SELECT Username,DisplayName,PasswordHash,AuthProvider,IsActive FROM #UqpIdentity;\n"+
-   "IF EXISTS(SELECT Username,DisplayName,PasswordHash,AuthProvider,IsActive FROM #UqpIdentity EXCEPT SELECT Username,DisplayName,PasswordHash,AuthProvider,IsActive FROM uqp.AppUser) OR EXISTS(SELECT Username,DisplayName,PasswordHash,AuthProvider,IsActive FROM uqp.AppUser EXCEPT SELECT Username,DisplayName,PasswordHash,AuthProvider,IsActive FROM #UqpIdentity) THROW 51999,'ACCOUNT_COPY_MISMATCH',1;\n"+
+   "IF EXISTS(SELECT CONVERT(varbinary(200),Username),CONVERT(varbinary(400),DisplayName),CONVERT(varbinary(510),PasswordHash),CONVERT(varbinary(60),AuthProvider),IsActive FROM #UqpIdentity EXCEPT SELECT CONVERT(varbinary(200),Username),CONVERT(varbinary(400),DisplayName),CONVERT(varbinary(510),PasswordHash),CONVERT(varbinary(60),AuthProvider),IsActive FROM uqp.AppUser) OR EXISTS(SELECT CONVERT(varbinary(200),Username),CONVERT(varbinary(400),DisplayName),CONVERT(varbinary(510),PasswordHash),CONVERT(varbinary(60),AuthProvider),IsActive FROM uqp.AppUser EXCEPT SELECT CONVERT(varbinary(200),Username),CONVERT(varbinary(400),DisplayName),CONVERT(varbinary(510),PasswordHash),CONVERT(varbinary(60),AuthProvider),IsActive FROM #UqpIdentity) THROW 51999,'ACCOUNT_COPY_MISMATCH',1;\n"+
+   "INSERT uqp.UserRole(UserId,RoleId) SELECT u.Id,r.Id FROM uqp.AppUser u CROSS JOIN uqp.Role r WHERE u.Username=@admin AND r.Code=N'SYSTEM_ADMIN';\n"+
+   "IF (SELECT COUNT(*) FROM uqp.UserRole)<>1 THROW 51999,'ADMIN_MAPPING_MISMATCH',1;\n"+
+   "SELECT COUNT(*) AccountCount,COALESCE(SUM(CASE WHEN IsActive=0 THEN 1 ELSE 0 END),0) InactiveCount,(SELECT COUNT(*) FROM uqp.UserRole) AdminCount FROM uqp.AppUser; DROP TABLE #UqpIdentity;");
+  const counts=result.recordset?.[0];if(!counts||counts.AdminCount!==1||counts.AccountCount<1)fail("ACCOUNT_TRANSFER_VERIFICATION_FAILED");
+  await tx.commit();return counts;
+ }catch(e){if(!aborted)await tx.rollback().catch(()=>undefined);throw new Error("ACCOUNT_TRANSFER_FAILED_REVIEW_TARGET",{cause:e});}
+}
+async function main(){
+ const args=process.argv.slice(2),mode=args[0] as Mode;
+ if(!["preflight","initialize","transfer"].includes(mode)||args.length!==(mode==="preflight"?1:2)||mode!=="preflight"&&args[1]!=="--confirm")fail("EXPLICIT_MODE_REQUIRED");
+ const e=process.env,t:Target={server:e.UQP_FIRST_EXPECTED_SERVER??"",database:e.UQP_FIRST_TARGET_DB??"",login:e.UQP_FIRST_INSTALL_LOGIN??""};
+ requireTarget(t);
+ if(!e.UQP_FIRST_CONNECT_HOST||!e.UQP_FIRST_INSTALL_PASSWORD)fail("EXPLICIT_CONNECTION_REQUIRED");
+ if(mode!=="preflight"&&(e.UQP_FIRST_APPROVAL!=="I_APPROVE_NEW_DATABASE_ONLY"||e.UQP_FIRST_BACKUP_VERIFIED!=="YES"))fail("EXPLICIT_APPROVAL_BACKUP_REQUIRED");
+ if(mode==="transfer"&&e.UQP_FIRST_AUTH_ROTATION_PLANNED!=="YES")fail("JWT_ROTATION_PLAN_REQUIRED");
+ const port=Number(e.UQP_FIRST_CONNECT_PORT??"1433");if(!Number.isInteger(port)||port<1||port>65535)fail("INVALID_PORT");
+ const pool=await new sql.ConnectionPool({server:e.UQP_FIRST_CONNECT_HOST,port,user:t.login,password:e.UQP_FIRST_INSTALL_PASSWORD,database:t.database,options:{encrypt:true,trustServerCertificate:e.UQP_FIRST_TRUST_CERTIFICATE==="YES"},requestTimeout:120000,pool:{min:0,max:2}}).connect();
+ try{
+  if(mode==="preflight"){await attest(pool.request(),t);await empty(pool.request());console.log("UQP_FIRST_EMPTY_TARGET_READY");}
+  else if(mode==="initialize")console.log("UQP_FIRST_INITIALIZE_PASS:ledger="+await initializeFresh(pool,t));
+  else console.log("UQP_FIRST_ACCOUNTS_PASS:"+JSON.stringify(await transferAccounts(pool,t,e.UQP_FIRST_SOURCE_DB??"",e.UQP_FIRST_ADMIN_USERNAME??"")));
+ }finally{await pool.close();}
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main().catch(e=>{console.error(e instanceof Error&&/^[A-Z0-9_:.-]+$/i.test(e.message)?e.message:"UQP_FIRST_PROVISIONING_FAILED");process.exitCode=1;});
+,N'$2y))) THROW 51999,'SOURCE_ACCOUNTS_REQUIRE_REVIEW',1;\n"+
+   "IF EXISTS(SELECT Username FROM #UqpIdentity GROUP BY Username HAVING COUNT(*)>1) THROW 51999,'SOURCE_USERNAME_COLLISION',1;\n"+
+   "IF (SELECT COUNT(*) FROM #UqpIdentity WHERE Username=@admin AND IsActive=1 AND AuthProvider=N'LOCAL')<>1 THROW 51999,'ADMIN_NOT_ELIGIBLE',1;\n"+
+   "IF (SELECT COUNT(*) FROM uqp.Role WHERE Code=N'SYSTEM_ADMIN' AND IsActive=1 AND IsSystem=1)<>1 THROW 51999,'SYSTEM_ROLE_NOT_READY',1;\n"+
+   "INSERT uqp.AppUser(Username,DisplayName,PasswordHash,AuthProvider,IsActive) SELECT Username,DisplayName,PasswordHash,AuthProvider,IsActive FROM #UqpIdentity;\n"+
+   "IF EXISTS(SELECT CONVERT(varbinary(200),Username),CONVERT(varbinary(400),DisplayName),CONVERT(varbinary(510),PasswordHash),CONVERT(varbinary(60),AuthProvider),IsActive FROM #UqpIdentity EXCEPT SELECT CONVERT(varbinary(200),Username),CONVERT(varbinary(400),DisplayName),CONVERT(varbinary(510),PasswordHash),CONVERT(varbinary(60),AuthProvider),IsActive FROM uqp.AppUser) OR EXISTS(SELECT CONVERT(varbinary(200),Username),CONVERT(varbinary(400),DisplayName),CONVERT(varbinary(510),PasswordHash),CONVERT(varbinary(60),AuthProvider),IsActive FROM uqp.AppUser EXCEPT SELECT CONVERT(varbinary(200),Username),CONVERT(varbinary(400),DisplayName),CONVERT(varbinary(510),PasswordHash),CONVERT(varbinary(60),AuthProvider),IsActive FROM #UqpIdentity) THROW 51999,'ACCOUNT_COPY_MISMATCH',1;\n"+
+   "INSERT uqp.UserRole(UserId,RoleId) SELECT u.Id,r.Id FROM uqp.AppUser u CROSS JOIN uqp.Role r WHERE u.Username=@admin AND r.Code=N'SYSTEM_ADMIN';\n"+
+   "IF (SELECT COUNT(*) FROM uqp.UserRole)<>1 THROW 51999,'ADMIN_MAPPING_MISMATCH',1;\n"+
+   "SELECT COUNT(*) AccountCount,COALESCE(SUM(CASE WHEN IsActive=0 THEN 1 ELSE 0 END),0) InactiveCount,(SELECT COUNT(*) FROM uqp.UserRole) AdminCount FROM uqp.AppUser; DROP TABLE #UqpIdentity;");
+  const counts=result.recordset?.[0];if(!counts||counts.AdminCount!==1||counts.AccountCount<1)fail("ACCOUNT_TRANSFER_VERIFICATION_FAILED");
+  await tx.commit();return counts;
+ }catch(e){if(!aborted)await tx.rollback().catch(()=>undefined);throw new Error("ACCOUNT_TRANSFER_FAILED_REVIEW_TARGET",{cause:e});}
+}
+async function main(){
+ const args=process.argv.slice(2),mode=args[0] as Mode;
+ if(!["preflight","initialize","transfer"].includes(mode)||args.length!==(mode==="preflight"?1:2)||mode!=="preflight"&&args[1]!=="--confirm")fail("EXPLICIT_MODE_REQUIRED");
+ const e=process.env,t:Target={server:e.UQP_FIRST_EXPECTED_SERVER??"",database:e.UQP_FIRST_TARGET_DB??"",login:e.UQP_FIRST_INSTALL_LOGIN??""};
+ requireTarget(t);
+ if(!e.UQP_FIRST_CONNECT_HOST||!e.UQP_FIRST_INSTALL_PASSWORD)fail("EXPLICIT_CONNECTION_REQUIRED");
+ if(mode!=="preflight"&&(e.UQP_FIRST_APPROVAL!=="I_APPROVE_NEW_DATABASE_ONLY"||e.UQP_FIRST_BACKUP_VERIFIED!=="YES"))fail("EXPLICIT_APPROVAL_BACKUP_REQUIRED");
+ if(mode==="transfer"&&e.UQP_FIRST_AUTH_ROTATION_PLANNED!=="YES")fail("JWT_ROTATION_PLAN_REQUIRED");
+ const port=Number(e.UQP_FIRST_CONNECT_PORT??"1433");if(!Number.isInteger(port)||port<1||port>65535)fail("INVALID_PORT");
+ const pool=await new sql.ConnectionPool({server:e.UQP_FIRST_CONNECT_HOST,port,user:t.login,password:e.UQP_FIRST_INSTALL_PASSWORD,database:t.database,options:{encrypt:true,trustServerCertificate:e.UQP_FIRST_TRUST_CERTIFICATE==="YES"},requestTimeout:120000,pool:{min:0,max:2}}).connect();
+ try{
+  if(mode==="preflight"){await attest(pool.request(),t);await empty(pool.request());console.log("UQP_FIRST_EMPTY_TARGET_READY");}
+  else if(mode==="initialize")console.log("UQP_FIRST_INITIALIZE_PASS:ledger="+await initializeFresh(pool,t));
+  else console.log("UQP_FIRST_ACCOUNTS_PASS:"+JSON.stringify(await transferAccounts(pool,t,e.UQP_FIRST_SOURCE_DB??"",e.UQP_FIRST_ADMIN_USERNAME??"")));
+ }finally{await pool.close();}
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main().catch(e=>{console.error(e instanceof Error&&/^[A-Z0-9_:.-]+$/i.test(e.message)?e.message:"UQP_FIRST_PROVISIONING_FAILED");process.exitCode=1;});
+) OR TRY_CONVERT(int,SUBSTRING(PasswordHash,5,2)) IS NULL OR TRY_CONVERT(int,SUBSTRING(PasswordHash,5,2)) NOT BETWEEN 4 AND 31 OR SUBSTRING(PasswordHash,7,1)<>N'))) THROW 51999,'SOURCE_ACCOUNTS_REQUIRE_REVIEW',1;\n"+
+   "IF EXISTS(SELECT Username FROM #UqpIdentity GROUP BY Username HAVING COUNT(*)>1) THROW 51999,'SOURCE_USERNAME_COLLISION',1;\n"+
+   "IF (SELECT COUNT(*) FROM #UqpIdentity WHERE Username=@admin AND IsActive=1 AND AuthProvider=N'LOCAL')<>1 THROW 51999,'ADMIN_NOT_ELIGIBLE',1;\n"+
+   "IF (SELECT COUNT(*) FROM uqp.Role WHERE Code=N'SYSTEM_ADMIN' AND IsActive=1 AND IsSystem=1)<>1 THROW 51999,'SYSTEM_ROLE_NOT_READY',1;\n"+
+   "INSERT uqp.AppUser(Username,DisplayName,PasswordHash,AuthProvider,IsActive) SELECT Username,DisplayName,PasswordHash,AuthProvider,IsActive FROM #UqpIdentity;\n"+
+   "IF EXISTS(SELECT CONVERT(varbinary(200),Username),CONVERT(varbinary(400),DisplayName),CONVERT(varbinary(510),PasswordHash),CONVERT(varbinary(60),AuthProvider),IsActive FROM #UqpIdentity EXCEPT SELECT CONVERT(varbinary(200),Username),CONVERT(varbinary(400),DisplayName),CONVERT(varbinary(510),PasswordHash),CONVERT(varbinary(60),AuthProvider),IsActive FROM uqp.AppUser) OR EXISTS(SELECT CONVERT(varbinary(200),Username),CONVERT(varbinary(400),DisplayName),CONVERT(varbinary(510),PasswordHash),CONVERT(varbinary(60),AuthProvider),IsActive FROM uqp.AppUser EXCEPT SELECT CONVERT(varbinary(200),Username),CONVERT(varbinary(400),DisplayName),CONVERT(varbinary(510),PasswordHash),CONVERT(varbinary(60),AuthProvider),IsActive FROM #UqpIdentity) THROW 51999,'ACCOUNT_COPY_MISMATCH',1;\n"+
+   "INSERT uqp.UserRole(UserId,RoleId) SELECT u.Id,r.Id FROM uqp.AppUser u CROSS JOIN uqp.Role r WHERE u.Username=@admin AND r.Code=N'SYSTEM_ADMIN';\n"+
+   "IF (SELECT COUNT(*) FROM uqp.UserRole)<>1 THROW 51999,'ADMIN_MAPPING_MISMATCH',1;\n"+
+   "SELECT COUNT(*) AccountCount,COALESCE(SUM(CASE WHEN IsActive=0 THEN 1 ELSE 0 END),0) InactiveCount,(SELECT COUNT(*) FROM uqp.UserRole) AdminCount FROM uqp.AppUser; DROP TABLE #UqpIdentity;");
+  const counts=result.recordset?.[0];if(!counts||counts.AdminCount!==1||counts.AccountCount<1)fail("ACCOUNT_TRANSFER_VERIFICATION_FAILED");
+  await tx.commit();return counts;
+ }catch(e){if(!aborted)await tx.rollback().catch(()=>undefined);throw new Error("ACCOUNT_TRANSFER_FAILED_REVIEW_TARGET",{cause:e});}
+}
+async function main(){
+ const args=process.argv.slice(2),mode=args[0] as Mode;
+ if(!["preflight","initialize","transfer"].includes(mode)||args.length!==(mode==="preflight"?1:2)||mode!=="preflight"&&args[1]!=="--confirm")fail("EXPLICIT_MODE_REQUIRED");
+ const e=process.env,t:Target={server:e.UQP_FIRST_EXPECTED_SERVER??"",database:e.UQP_FIRST_TARGET_DB??"",login:e.UQP_FIRST_INSTALL_LOGIN??""};
+ requireTarget(t);
+ if(!e.UQP_FIRST_CONNECT_HOST||!e.UQP_FIRST_INSTALL_PASSWORD)fail("EXPLICIT_CONNECTION_REQUIRED");
+ if(mode!=="preflight"&&(e.UQP_FIRST_APPROVAL!=="I_APPROVE_NEW_DATABASE_ONLY"||e.UQP_FIRST_BACKUP_VERIFIED!=="YES"))fail("EXPLICIT_APPROVAL_BACKUP_REQUIRED");
+ if(mode==="transfer"&&e.UQP_FIRST_AUTH_ROTATION_PLANNED!=="YES")fail("JWT_ROTATION_PLAN_REQUIRED");
+ const port=Number(e.UQP_FIRST_CONNECT_PORT??"1433");if(!Number.isInteger(port)||port<1||port>65535)fail("INVALID_PORT");
+ const pool=await new sql.ConnectionPool({server:e.UQP_FIRST_CONNECT_HOST,port,user:t.login,password:e.UQP_FIRST_INSTALL_PASSWORD,database:t.database,options:{encrypt:true,trustServerCertificate:e.UQP_FIRST_TRUST_CERTIFICATE==="YES"},requestTimeout:120000,pool:{min:0,max:2}}).connect();
+ try{
+  if(mode==="preflight"){await attest(pool.request(),t);await empty(pool.request());console.log("UQP_FIRST_EMPTY_TARGET_READY");}
+  else if(mode==="initialize")console.log("UQP_FIRST_INITIALIZE_PASS:ledger="+await initializeFresh(pool,t));
+  else console.log("UQP_FIRST_ACCOUNTS_PASS:"+JSON.stringify(await transferAccounts(pool,t,e.UQP_FIRST_SOURCE_DB??"",e.UQP_FIRST_ADMIN_USERNAME??"")));
+ }finally{await pool.close();}
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main().catch(e=>{console.error(e instanceof Error&&/^[A-Z0-9_:.-]+$/i.test(e.message)?e.message:"UQP_FIRST_PROVISIONING_FAILED");process.exitCode=1;});
+ OR SUBSTRING(PasswordHash,8,53) COLLATE Latin1_General_100_BIN2 LIKE N'%[^./A-Za-z0-9]%'))) THROW 51999,'SOURCE_ACCOUNTS_REQUIRE_REVIEW',1;\n"+
+   "IF EXISTS(SELECT Username FROM #UqpIdentity GROUP BY Username HAVING COUNT(*)>1) THROW 51999,'SOURCE_USERNAME_COLLISION',1;\n"+
+   "IF (SELECT COUNT(*) FROM #UqpIdentity WHERE Username=@admin AND IsActive=1 AND AuthProvider=N'LOCAL')<>1 THROW 51999,'ADMIN_NOT_ELIGIBLE',1;\n"+
+   "IF (SELECT COUNT(*) FROM uqp.Role WHERE Code=N'SYSTEM_ADMIN' AND IsActive=1 AND IsSystem=1)<>1 THROW 51999,'SYSTEM_ROLE_NOT_READY',1;\n"+
+   "INSERT uqp.AppUser(Username,DisplayName,PasswordHash,AuthProvider,IsActive) SELECT Username,DisplayName,PasswordHash,AuthProvider,IsActive FROM #UqpIdentity;\n"+
+   "IF EXISTS(SELECT CONVERT(varbinary(200),Username),CONVERT(varbinary(400),DisplayName),CONVERT(varbinary(510),PasswordHash),CONVERT(varbinary(60),AuthProvider),IsActive FROM #UqpIdentity EXCEPT SELECT CONVERT(varbinary(200),Username),CONVERT(varbinary(400),DisplayName),CONVERT(varbinary(510),PasswordHash),CONVERT(varbinary(60),AuthProvider),IsActive FROM uqp.AppUser) OR EXISTS(SELECT CONVERT(varbinary(200),Username),CONVERT(varbinary(400),DisplayName),CONVERT(varbinary(510),PasswordHash),CONVERT(varbinary(60),AuthProvider),IsActive FROM uqp.AppUser EXCEPT SELECT CONVERT(varbinary(200),Username),CONVERT(varbinary(400),DisplayName),CONVERT(varbinary(510),PasswordHash),CONVERT(varbinary(60),AuthProvider),IsActive FROM #UqpIdentity) THROW 51999,'ACCOUNT_COPY_MISMATCH',1;\n"+
    "INSERT uqp.UserRole(UserId,RoleId) SELECT u.Id,r.Id FROM uqp.AppUser u CROSS JOIN uqp.Role r WHERE u.Username=@admin AND r.Code=N'SYSTEM_ADMIN';\n"+
    "IF (SELECT COUNT(*) FROM uqp.UserRole)<>1 THROW 51999,'ADMIN_MAPPING_MISMATCH',1;\n"+
    "SELECT COUNT(*) AccountCount,COALESCE(SUM(CASE WHEN IsActive=0 THEN 1 ELSE 0 END),0) InactiveCount,(SELECT COUNT(*) FROM uqp.UserRole) AdminCount FROM uqp.AppUser; DROP TABLE #UqpIdentity;");

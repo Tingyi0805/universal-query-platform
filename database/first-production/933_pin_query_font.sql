@@ -1,3 +1,8 @@
+IF @@TRANCOUNT<>1 OR DB_NAME() NOT LIKE N'%[_]Fresh[_]%' OR USER_ID()<>1 OR CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))<>15
+ THROW 51999,'FRESH_INSTALL_OWNED_TARGET_REQUIRED',1;
+IF ISNULL(COL_LENGTH(N'uqp.UserPinQueryDefault',N'ExecutionMode'),-1)<>32
+ OR ISNULL(COL_LENGTH(N'uqp.WorkstationPinQueryDefault',N'ExecutionMode'),-1)<>32
+ THROW 51933,'PIN_QUERY_FONT_932_REQUIRED',1;
 -- Fresh-install DDL only. Run through firstProductionProvisioning.ts; never directly.
 -- Target and transaction owned by the installer; original schema checks retained.
 IF COL_LENGTH(N'uqp.WorkstationPinQueryDefault',N'FontSize') IS NULL

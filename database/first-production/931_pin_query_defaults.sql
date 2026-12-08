@@ -1,3 +1,10 @@
+IF @@TRANCOUNT<>1 OR DB_NAME() NOT LIKE N'%[_]Fresh[_]%' OR USER_ID()<>1 OR CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))<>15
+ THROW 51999,'FRESH_INSTALL_OWNED_TARGET_REQUIRED',1;
+IF OBJECT_ID(N'uqp.SharedWorkstation',N'U') IS NULL
+ OR OBJECT_ID(N'uqp.AppUser',N'U') IS NULL
+ OR COL_LENGTH(N'uqp.QueryDefinition',N'ShowInPortal') IS NULL
+ OR COL_LENGTH(N'uqp.SharedWorkstation',N'SwitchVersion') IS NULL
+    THROW 51931,'PIN_DEFAULTS_BASELINE_REQUIRED',1;
 -- Fresh-install DDL only. Run through firstProductionProvisioning.ts; never directly.
 -- Target and transaction owned by the installer; original schema checks retained.
 IF OBJECT_ID(N'uqp.UserPinQueryDefault',N'U') IS NULL

@@ -1,3 +1,5 @@
+IF @@TRANCOUNT<>1 OR DB_NAME() NOT LIKE N'%[_]Fresh[_]%' OR USER_ID()<>1 OR CONVERT(int,SERVERPROPERTY('ProductMajorVersion'))<>15
+ THROW 51999,'FRESH_INSTALL_OWNED_TARGET_REQUIRED',1;
 -- Fresh-install DDL only. Run through firstProductionProvisioning.ts; never directly.
 -- Target and transaction owned by the installer; original schema checks retained.
 -- REVIEW DRAFT ONLY. Not scanned by db:migrate; no automatic installation.
