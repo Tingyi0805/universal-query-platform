@@ -1,0 +1,50 @@
+name: UQP first production provisioning acceptance
+on:
+  push:
+    branches: [release/first-production-20261208]
+    paths:
+      - '.github/workflows/uqp-first-provisioning.yml'
+      - 'server/src/scripts/firstProductionProvisioning*.ts'
+      - 'database/first-production/**'
+permissions:
+  contents: read
+jobs:
+  provision:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.1
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm install --global npm@12.2.1
+      - run: npm ci --ignore-scripts
+        working-directory: server
+      - run: npm run typecheck
+        working-directory: server
+      - run: npm run build
+        working-directory: server
+      - name: Start dedicated disposable SQL2019
+        shell: bash
+        run: |
+          set -euo pipefail
+          pw="UqpCi!$(openssl rand -hex 24)Z"
+          echo "::add-mask::$pw"
+          echo "UQP_PROVISION_CI_PASSWORD=$pw" >> "$GITHUB_ENV"
+          docker run -d --rm --name uqp-first-provision-ci --hostname uqp-first-provision-ci \
+            -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD="$pw" -p 127.0.0.1:14339:1433 \
+            mcr.microsoft.com/mssql/server:2019-latest >/dev/null
+      - name: Run actual compiled initialization and account transfer
+        working-directory: server
+        env:
+          UQP_PROVISION_CI_ONLY: "YES"
+        run: node dist/scripts/firstProductionProvisioningAcceptance.js
+      - name: Destroy only dedicated container
+        if: always()
+        shell: bash
+        run: docker rm -f uqp-first-provision-ci >/dev/null 2>&1 || true
