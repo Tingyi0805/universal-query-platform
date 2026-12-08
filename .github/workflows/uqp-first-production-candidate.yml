@@ -1,0 +1,192 @@
+name: UQP first production application candidate
+on:
+  push:
+    branches:
+      - release/first-production-20261208
+    paths:
+      - '.github/workflows/uqp-first-production-candidate.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  application-candidate:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Checkout immutable accepted application source
+        uses: actions/checkout@v4
+        with:
+          ref: '1f05dd1a8774022f7142037dbdbd81b27c826a07'
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Setup Node 24 Windows x64
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.1
+          architecture: x64
+      - name: Pin npm to verified dependency toolchain
+        run: npm install --global npm@12.2.1
+      - name: Verify combined baseline and native ABI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $actual=(git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -or $actual -cne '1f05dd1a8774022f7142037dbdbd81b27c826a07') { throw 'ACCEPTED_SOURCE_MISMATCH' }
+          $v = node -p 'process.platform+":"+process.arch+":"+process.version+":"+process.versions.modules'
+          if ($v -ne 'win32:x64:v24.22.1:137') { throw "NODE_ABI_MISMATCH:$v" }
+          if (!(Test-Path 'server/src/modules/dashboard') -or !(Test-Path 'server/src/modules/queryDefinition/queryHierarchy.routes.ts')) { throw 'COMBINED_SOURCE_REQUIRED' }
+      - name: Build accepted server source and verify native dependencies
+        working-directory: server
+        shell: pwsh
+        env:
+          npm_config_build_from_source: odbc
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npm ci
+          if ($LASTEXITCODE) { throw 'SERVER_NPM_CI_FAILED' }
+          npm audit --omit=dev --audit-level=low
+          if ($LASTEXITCODE) { throw 'SERVER_RUNTIME_AUDIT_FAILED' }
+          npm audit --audit-level=low
+          if ($LASTEXITCODE) { throw 'SERVER_FULL_AUDIT_FAILED' }
+          npm run typecheck
+          if ($LASTEXITCODE) { throw 'SERVER_TYPECHECK_FAILED' }
+          npm run build
+          if ($LASTEXITCODE) { throw 'SERVER_BUILD_FAILED' }
+          npm prune --omit=dev
+          if ($LASTEXITCODE) { throw 'SERVER_NPM_PRUNE_FAILED' }
+          node -e "for(const p of ['mssql','oracledb','odbc']){require(p);console.log(p+':NATIVE_LOAD_PASS')}"
+          if ($LASTEXITCODE) { throw 'NATIVE_LOAD_FAILED' }
+      - name: Build React client
+        working-directory: client
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npm ci
+          if ($LASTEXITCODE) { throw 'CLIENT_NPM_CI_FAILED' }
+          npm run typecheck
+          if ($LASTEXITCODE) { throw 'CLIENT_TYPECHECK_FAILED' }
+          npm run build
+          if ($LASTEXITCODE) { throw 'CLIENT_BUILD_FAILED' }
+      - name: Package accepted application binaries only (not deployable)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out=Join-Path $env:GITHUB_WORKSPACE 'production-candidate'
+          New-Item -ItemType Directory -Force "$out\payload\server","$out\payload\client" | Out-Null
+          Copy-Item 'server\dist' "$out\payload\server\dist" -Recurse
+          Copy-Item 'server\node_modules' "$out\payload\server\node_modules" -Recurse
+          Copy-Item 'server\package.json' "$out\payload\server\package.json"
+          Copy-Item 'client\dist' "$out\payload\client\dist" -Recurse
+          $commit=(git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -or $commit -cnotmatch '^[a-f0-9]{40}$') { throw 'PACKAGE_COMMIT_INVALID' }
+          $html=Get-Content -LiteralPath "$out\payload\client\dist\index.html" -Raw
+          $assets=@([regex]::Matches($html,'(?:src|href)="/(assets/index-[A-Za-z0-9_-]+\.(?:js|css))"') | ForEach-Object { $_.Groups[1].Value })
+          if (@($assets | Where-Object { $_ -like '*.js' }).Count -ne 1 -or @($assets | Where-Object { $_ -like '*.css' }).Count -ne 1) { throw 'PACKAGE_INDEX_ASSET_INVALID' }
+          foreach ($asset in $assets) {
+            if (!(Test-Path -LiteralPath (Join-Path "$out\payload\client\dist" $asset) -PathType Leaf)) { throw "PACKAGE_INDEX_ASSET_MISSING:$asset" }
+          }
+          [ordered]@{commit=$commit;runId=$env:GITHUB_RUN_ID;buildWorkflowCommit=$env:GITHUB_SHA;releaseStatus='APPLICATION_CANDIDATE_NOT_DEPLOYABLE';acceptedCiRun='47785399689';assets=$assets} | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath "$out\BUILD-INFO.json" -Encoding utf8
+          Write-Host "UQP_RC_PACKAGE_COMMIT:$commit"
+          Write-Host "UQP_RC_PACKAGE_ASSETS:$($assets -join ',')"
+
+          @'
+          UQP first production APPLICATION CANDIDATE -- NOT AUTHORIZED FOR INSTALLATION.
+          Source: 1f05dd1a8774022f7142037dbdbd81b27c826a07
+          Acceptance: 43/43 manual; Playwright 378/378; Client unit 105/105.
+          Accepted CI: 47785399689. CHART remains suspended.
+          This archive contains application binaries only. It is not the test updater and is not a complete production deployment package.
+          Database initialization and account migration require separate SQL Server 2019/2022 validation and explicit target checks.
+          Do not run any migration, replace C:\UQP, or start the candidate against an existing live database using this archive.
+          Final release must preserve the existing site-specific web.config, port and environment settings except the explicitly approved database transition; no environment files, secrets or test-target SQL are included.
+          '@ | Set-Content "$out\README-CANDIDATE.txt" -Encoding utf8
+          foreach ($f in @('payload\server\dist\server.js','payload\server\node_modules','payload\server\package.json','payload\client\dist\index.html','README-CANDIDATE.txt','BUILD-INFO.json')) {
+            if (!(Test-Path -LiteralPath (Join-Path $out $f))) { throw "PACKAGE_PATH_MISSING:$f" }
+          }
+          if (Test-Path -LiteralPath "$out\sql") { throw 'CANDIDATE_SQL_NOT_ALLOWED' }
+          # Node vendor modules may legitimately ship .zip/.env fixtures. Never
+          # package OUR server/client env, deployment web.config, or a second ZIP
+          # at the artifact root (the previous broad recursive filter was invalid).
+          $blocked = @(
+            "$out\payload\server\.env",
+            "$out\payload\server\.env.production",
+            "$out\payload\client\dist\.env",
+            "$out\payload\client\dist\web.config",
+            "$out\.env",
+            "$out\.env.production"
+          )
+          foreach ($bad in $blocked) {
+            if (Test-Path -LiteralPath $bad) { throw "PACKAGE_FORBIDDEN_CONFIGURATION:$bad" }
+          }
+          if (@(Get-ChildItem -LiteralPath $out -File -Filter '*.zip').Count -gt 0) {
+            throw 'PACKAGE_CONTAINS_SECOND_ZIP'
+          }
+          $list=@(Get-ChildItem -LiteralPath $out -Recurse -File -Force |
+            Sort-Object FullName | ForEach-Object {
+              [pscustomobject]@{Path=$_.FullName.Substring($out.Length+1).Replace('\','/');
+                SHA256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
+            })
+          $list | Export-Csv -LiteralPath "$out\SHA256SUMS.csv" -NoTypeInformation -Encoding utf8
+          Write-Host "UQP_RC_PACKAGE_MANIFEST_CREATED:files=$($list.Count)"
+      - name: Upload one-layer Windows application candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: uqp-first-production-application-candidate
+          path: production-candidate/
+          retention-days: 30
+          include-hidden-files: true
+          compression-level: 6
+          if-no-files-found: error
+      - name: Download artifact to verify actual ZIP contents
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # GitHub artifact listing can lag a successful upload by several seconds.
+          # Download the uploaded ZIP from the SAME run and retain full readback hashing.
+          $ErrorActionPreference = 'Stop'
+          $ok = $false
+          for ($attempt=1; $attempt -le 8; $attempt++) {
+            Remove-Item -LiteralPath 'artifact-readback' -Recurse -Force -ErrorAction SilentlyContinue
+            gh run download $env:GITHUB_RUN_ID --repo $env:GITHUB_REPOSITORY --name 'uqp-first-production-application-candidate' --dir 'artifact-readback'
+            if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+            if ($attempt -lt 8) { Start-Sleep -Seconds 5 }
+          }
+          if (-not $ok) { throw 'ARTIFACT_READBACK_DOWNLOAD_FAILED' }
+      - name: Verify downloaded layout and all SHA256 file hashes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=(Resolve-Path 'artifact-readback').Path
+          $m=Join-Path $root 'SHA256SUMS.csv'
+          if (!(Test-Path -LiteralPath $m)) { throw 'ARTIFACT_MANIFEST_MISSING' }
+          $list=@(Import-Csv -LiteralPath $m)
+          $files=@(Get-ChildItem -LiteralPath $root -Recurse -File -Force | Where-Object { $_.FullName -ne $m })
+          if ($list.Count -lt 100 -or $files.Count -ne $list.Count) { throw 'ARTIFACT_FILE_COUNT_MISMATCH' }
+          $paths=[System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+          foreach ($entry in $list) {
+            $rel=[string]$entry.Path
+            if (-not $paths.Add($rel)) { throw "ARTIFACT_DUPLICATE_PATH:$rel" }
+            if ($rel.StartsWith('/') -or $rel.StartsWith('\') -or $rel -match '(^|[\/])\.\.([\/]|$)' -or $rel -match '^[A-Za-z]:') {
+              throw 'ARTIFACT_UNSAFE_PATH'
+            }
+            $p=Join-Path $root ($rel -replace '/', '\')
+            if (!(Test-Path -LiteralPath $p -PathType Leaf)) { throw "ARTIFACT_FILE_MISSING:$rel" }
+            $got=(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($got -ne ([string]$entry.SHA256).ToLowerInvariant()) { throw "ARTIFACT_SHA256_MISMATCH:$rel" }
+          }
+          foreach ($rel in @('payload\server\dist\server.js','payload\client\dist\index.html','README-CANDIDATE.txt','BUILD-INFO.json')) {
+            if (!(Test-Path -LiteralPath (Join-Path $root $rel))) { throw "ARTIFACT_REQUIRED_PATH_MISSING:$rel" }
+          }
+          if (Test-Path -LiteralPath (Join-Path $root 'sql')) { throw 'ARTIFACT_SQL_NOT_ALLOWED' }
+          if (Test-Path -LiteralPath (Join-Path $root 'Update-UQP-PR99-PR100-Test-v2.ps1')) { throw 'ARTIFACT_TEST_UPDATER_NOT_ALLOWED' }
+          if (@(Get-ChildItem -LiteralPath $root -File -Filter '*.zip').Count -gt 0) {
+            throw 'ARTIFACT_SECOND_UPDATE_ZIP_FOUND'
+          }
+          $build=Get-Content -LiteralPath (Join-Path $root 'BUILD-INFO.json') -Raw | ConvertFrom-Json
+          $expected=(git rev-parse HEAD).Trim()
+          if ($build.commit -cne $expected -or $build.runId -cne $env:GITHUB_RUN_ID -or $build.buildWorkflowCommit -cne $env:GITHUB_SHA -or $build.releaseStatus -cne 'APPLICATION_CANDIDATE_NOT_DEPLOYABLE' -or $build.acceptedCiRun -cne '47785399689') { throw 'ARTIFACT_BUILD_ID_MISMATCH' }
+          $index=Get-Content -LiteralPath (Join-Path $root 'payload\client\dist\index.html') -Raw
+          $assets=@([regex]::Matches($index,'(?:src|href)="/(assets/index-[A-Za-z0-9_-]+\.(?:js|css))"') | ForEach-Object { $_.Groups[1].Value })
+          if (@($assets | Where-Object { $_ -like '*.js' }).Count -ne 1 -or @($assets | Where-Object { $_ -like '*.css' }).Count -ne 1 -or ($assets -join ',') -cne (@($build.assets) -join ',')) { throw 'ARTIFACT_BUILD_ASSETS_MISMATCH' }
+          foreach ($asset in $assets) { if (-not $paths.Contains("payload/client/dist/$asset")) { throw "ARTIFACT_BUILD_ASSET_MISSING:$asset" } }
+          Write-Host "UQP_RC_APPLICATION_ARTIFACT_READBACK_PASS:files=$($list.Count)"
