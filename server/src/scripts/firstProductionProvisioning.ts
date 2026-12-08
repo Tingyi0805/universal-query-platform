@@ -165,11 +165,12 @@ async function main(){
  if(!["preflight","initialize","transfer"].includes(mode)||args.length!==(mode==="preflight"?1:2)||mode!=="preflight"&&args[1]!=="--confirm")fail("EXPLICIT_MODE_REQUIRED");
  const e=process.env,t:Target={server:e.UQP_FIRST_EXPECTED_SERVER??"",database:e.UQP_FIRST_TARGET_DB??"",login:e.UQP_FIRST_INSTALL_LOGIN??""};
  requireTarget(t);
- if(!e.UQP_FIRST_CONNECT_HOST||!e.UQP_FIRST_INSTALL_PASSWORD)fail("EXPLICIT_CONNECTION_REQUIRED");
+ const host=e.UQP_FIRST_CONNECT_HOST,password=e.UQP_FIRST_INSTALL_PASSWORD;
+ if(!host||!password)throw new Error("EXPLICIT_CONNECTION_REQUIRED");
  if(mode!=="preflight"&&(e.UQP_FIRST_APPROVAL!=="I_APPROVE_NEW_DATABASE_ONLY"||e.UQP_FIRST_BACKUP_VERIFIED!=="YES"))fail("EXPLICIT_APPROVAL_BACKUP_REQUIRED");
  if(mode==="transfer"&&e.UQP_FIRST_AUTH_ROTATION_PLANNED!=="YES")fail("JWT_ROTATION_PLAN_REQUIRED");
  const port=Number(e.UQP_FIRST_CONNECT_PORT??"1433");if(!Number.isInteger(port)||port<1||port>65535)fail("INVALID_PORT");
- const pool=await new sql.ConnectionPool({server:e.UQP_FIRST_CONNECT_HOST,port,user:t.login,password:e.UQP_FIRST_INSTALL_PASSWORD,database:t.database,options:{encrypt:true,trustServerCertificate:e.UQP_FIRST_TRUST_CERTIFICATE==="YES"},requestTimeout:120000,pool:{min:0,max:2}}).connect();
+ const pool=await new sql.ConnectionPool({server:host,port,user:t.login,password,database:t.database,options:{encrypt:true,trustServerCertificate:e.UQP_FIRST_TRUST_CERTIFICATE==="YES"},requestTimeout:120000,pool:{min:0,max:2}}).connect();
  try{
   if(mode==="preflight"){await attest(pool.request(),t);await empty(pool.request());console.log("UQP_FIRST_EMPTY_TARGET_READY");}
   else if(mode==="initialize")console.log("UQP_FIRST_INITIALIZE_PASS:ledger="+await initializeFresh(pool,t));
