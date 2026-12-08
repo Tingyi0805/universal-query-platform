@@ -15,8 +15,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - engine: 2019
-            major: 15
+          # SQL2019 already passed the original fresh-schema witness on 47959618342.
+          # Only diagnose the remaining SQL2022 engine gate; do not re-run accepted SQL2019 here.
           - engine: 2022
             major: 16
     steps:

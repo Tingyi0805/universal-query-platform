@@ -84,6 +84,26 @@ async function transactional(pool:sql.ConnectionPool,name:string,body:string,ver
  }catch(e){if(!aborted)await tx.rollback().catch(()=>undefined);throw e;}
 }
 async function checkCatalog(request:sql.Request,query:string,status:string){
+ const major=Number(process.env.UQP_FIRST_SCHEMA_MAJOR);
+ if(major===16){
+  // Diagnostic only: prove the accepted 2019-only catalog rejects 2022.
+  // Do not modify runtime catalog generation or existing install contracts.
+  const original=await request.query(query);
+  assert.equal(original.recordset[0]?.CatalogStatus,"REJECTED_UNKNOWN","ORIGINAL_2022_GATE_CHANGED");
+  const guard="AND CONVERT(varchar(8),SERVERPROPERTY(N'ProductMajorVersion'))='15'";
+  assert.equal(query.split(guard).length,2,"EXACT_CATALOG_ENGINE_GUARD_CHANGED");
+  const diagnostic=query.replace(guard,"AND CONVERT(varchar(8),SERVERPROPERTY(N'ProductMajorVersion'))='16'");
+  const actual=await request.query(diagnostic);
+  if(actual.recordset[0]?.CatalogStatus!==status){
+   const tail=diagnostic.indexOf("SELECT CASE WHEN v.ok<>1 THEN");
+   assert.ok(tail>0,"CATALOG_DIAGNOSTIC_CTE_CHANGED");
+   const details=await request.query(diagnostic.slice(0,tail)+" SELECT N'MISSING' Side,* FROM Missing UNION ALL SELECT N'UNEXPECTED' Side,* FROM Unexpected;");
+   console.error("UQP_SQL2022_CATALOG_DIFF",JSON.stringify(details.recordset));
+  }
+  assert.equal(actual.recordset[0]?.CatalogStatus,status,"SQL2022_EXACT_CATALOG_DIAGNOSTIC");
+  console.log("UQP_SQL2022_ORIGINAL_GATE_REJECTED_DIAGNOSTIC_"+status);
+  return;
+ }
  assert.equal((await request.query(query)).recordset[0]?.CatalogStatus,status);
 }
 function replaceOnce(s:string,old:string,next:string){
@@ -152,7 +172,8 @@ async function main(){
   assert.equal(await installDisplay925(pool,false),"EXACT_MATCH");
   const counts=(await pool.request().query("SELECT (SELECT COUNT(*) FROM uqp.AppUser) Users,(SELECT COUNT(*) FROM uqp.UserRole) UserRoles,(SELECT COUNT(*) FROM uqp.Dataset) Datasets,(SELECT COUNT(*) FROM uqp.QueryDefinition) Queries,(SELECT COUNT(*) FROM uqp.SchemaMigration) Ledger")).recordset[0];
   assert.deepEqual(counts,{Users:0,UserRoles:0,Datasets:0,Queries:0,Ledger:57});
-  console.log("UQP_FIRST_SCHEMA_CI_PASS:SQL_MAJOR="+major+";LEDGER_WITNESSES="+counts.Ledger+";NO_OLD_DATA");
+  if(major===16)console.log("UQP_SQL2022_DIAGNOSTIC_ONLY_PASS;ORIGINAL_ENGINE_GATE_UNCHANGED;NOT_INSTALL_AUTHORIZATION;LEDGER_WITNESSES="+counts.Ledger);
+  else console.log("UQP_FIRST_SCHEMA_CI_PASS:SQL_MAJOR="+major+";LEDGER_WITNESSES="+counts.Ledger+";NO_OLD_DATA");
  }finally{if(pool)await pool.close();await master.close();}
 }
 main().catch(e=>{console.error("UQP_FIRST_SCHEMA_CI_FAILED:"+stage,e instanceof Error?e.message:"UNKNOWN");process.exitCode=1;});
