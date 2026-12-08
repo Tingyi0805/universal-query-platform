@@ -141,7 +141,7 @@ async function main(){
    stage=file;
    const body=isolatedOperatorSql(await readFile(new URL(file,operatorFolder),"utf8"),index);
    // Original SQL owns transaction. CI records a witness only after success.
-   const result=await pool.request().batch(body);
+   const result:sql.IResult<{Result:string}>=await pool.request().batch<{Result:string}>(body);
    const expected=["PR99_PR100_EXISTING_TEST_DB_929_INSTALL_PASS","QUERY_PORTAL_930_PASS","PIN_QUERY_DEFAULTS_931_PASS","PIN_QUERY_EXECUTION_932_PASS","PIN_QUERY_FONT_933_PASS"][index];
    assert.equal(result.recordset?.[0]?.Result,expected);
    await ledger(pool,"CI_WITNESS_"+file);
