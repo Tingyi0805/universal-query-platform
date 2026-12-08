@@ -1,0 +1,57 @@
+name: UQP first production fresh schema witness
+on:
+  push:
+    branches: [release/first-production-20261208]
+    paths:
+      - '.github/workflows/uqp-first-schema-witness.yml'
+      - 'server/src/scripts/firstProductionFreshSchemaAcceptance.ts'
+permissions:
+  contents: read
+jobs:
+  fresh-schema:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: 2019
+            major: 15
+          - engine: 2022
+            major: 16
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.1
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm install --global npm@12.2.1
+      - run: npm ci --ignore-scripts
+        working-directory: server
+      - name: Typecheck schema witness
+        working-directory: server
+        run: npm run typecheck
+      - name: Start dedicated disposable SQL Server
+        shell: bash
+        run: |
+          set -euo pipefail
+          pw="UqpCi!$(openssl rand -hex 24)Z"
+          echo "::add-mask::$pw"
+          echo "UQP_FIRST_SCHEMA_PASSWORD=$pw" >> "$GITHUB_ENV"
+          docker run -d --rm --name uqp-first-schema-ci --hostname uqp-first-schema-ci \
+            -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD="$pw" -p 127.0.0.1:14338:1433 \
+            mcr.microsoft.com/mssql/server:${{ matrix.engine }}-latest >/dev/null
+      - name: Build new empty database and validate exact schema
+        working-directory: server
+        env:
+          UQP_FIRST_SCHEMA_DISPOSABLE: "YES"
+          UQP_FIRST_SCHEMA_MAJOR: "${{ matrix.major }}"
+        run: node --import tsx src/scripts/firstProductionFreshSchemaAcceptance.ts
+      - name: Destroy dedicated container
+        if: always()
+        shell: bash
+        run: docker rm -f uqp-first-schema-ci >/dev/null 2>&1 || true

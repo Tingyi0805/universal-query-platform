@@ -77,6 +77,12 @@ jobs:
           Copy-Item 'server\node_modules' "$out\payload\server\node_modules" -Recurse
           Copy-Item 'server\package.json' "$out\payload\server\package.json"
           Copy-Item 'client\dist' "$out\payload\client\dist" -Recurse
+          # requireDisplaySchema reads this exact catalog reference relative to dist/modules/dataset.
+          $reference='tools/sqlserver-acceptance/drafts/925/925_dataset_display_policy.sql'
+          $destination=Join-Path "$out\payload" $reference
+          New-Item -ItemType Directory -Force (Split-Path -Parent $destination) | Out-Null
+          Copy-Item -LiteralPath $reference -Destination $destination
+          if ((Get-FileHash -LiteralPath $reference).Hash -cne (Get-FileHash -LiteralPath $destination).Hash) { throw '925_RUNTIME_REFERENCE_MISMATCH' }
           $commit=(git rev-parse HEAD).Trim()
           if ($LASTEXITCODE -or $commit -cnotmatch '^[a-f0-9]{40}$') { throw 'PACKAGE_COMMIT_INVALID' }
           $html=Get-Content -LiteralPath "$out\payload\client\dist\index.html" -Raw
@@ -94,12 +100,12 @@ jobs:
           Source: 1f05dd1a8774022f7142037dbdbd81b27c826a07
           Acceptance: 43/43 manual; Playwright 378/378; Client unit 105/105.
           Accepted CI: 47785399689. CHART remains suspended.
-          This archive contains application binaries only. It is not the test updater and is not a complete production deployment package.
+          This archive contains application binaries and the immutable 925 runtime catalog reference only. Do not execute the reference as an installer. It is not the test updater and is not a complete production deployment package.
           Database initialization and account migration require separate SQL Server 2019/2022 validation and explicit target checks.
           Do not run any migration, replace C:\UQP, or start the candidate against an existing live database using this archive.
           Final release must preserve the existing site-specific web.config, port and environment settings except the explicitly approved database transition; no environment files, secrets or test-target SQL are included.
           '@ | Set-Content "$out\README-CANDIDATE.txt" -Encoding utf8
-          foreach ($f in @('payload\server\dist\server.js','payload\server\node_modules','payload\server\package.json','payload\client\dist\index.html','README-CANDIDATE.txt','BUILD-INFO.json')) {
+          foreach ($f in @('payload\server\dist\server.js','payload\server\node_modules','payload\server\package.json','payload\client\dist\index.html','payload/tools/sqlserver-acceptance/drafts/925/925_dataset_display_policy.sql','README-CANDIDATE.txt','BUILD-INFO.json')) {
             if (!(Test-Path -LiteralPath (Join-Path $out $f))) { throw "PACKAGE_PATH_MISSING:$f" }
           }
           if (Test-Path -LiteralPath "$out\sql") { throw 'CANDIDATE_SQL_NOT_ALLOWED' }
@@ -174,7 +180,7 @@ jobs:
             $got=(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant()
             if ($got -ne ([string]$entry.SHA256).ToLowerInvariant()) { throw "ARTIFACT_SHA256_MISMATCH:$rel" }
           }
-          foreach ($rel in @('payload\server\dist\server.js','payload\client\dist\index.html','README-CANDIDATE.txt','BUILD-INFO.json')) {
+          foreach ($rel in @('payload\server\dist\server.js','payload\client\dist\index.html','payload/tools/sqlserver-acceptance/drafts/925/925_dataset_display_policy.sql','README-CANDIDATE.txt','BUILD-INFO.json')) {
             if (!(Test-Path -LiteralPath (Join-Path $root $rel))) { throw "ARTIFACT_REQUIRED_PATH_MISSING:$rel" }
           }
           if (Test-Path -LiteralPath (Join-Path $root 'sql')) { throw 'ARTIFACT_SQL_NOT_ALLOWED' }
@@ -189,4 +195,7 @@ jobs:
           $assets=@([regex]::Matches($index,'(?:src|href)="/(assets/index-[A-Za-z0-9_-]+\.(?:js|css))"') | ForEach-Object { $_.Groups[1].Value })
           if (@($assets | Where-Object { $_ -like '*.js' }).Count -ne 1 -or @($assets | Where-Object { $_ -like '*.css' }).Count -ne 1 -or ($assets -join ',') -cne (@($build.assets) -join ',')) { throw 'ARTIFACT_BUILD_ASSETS_MISMATCH' }
           foreach ($asset in $assets) { if (-not $paths.Contains("payload/client/dist/$asset")) { throw "ARTIFACT_BUILD_ASSET_MISSING:$asset" } }
+          $reference='tools/sqlserver-acceptance/drafts/925/925_dataset_display_policy.sql'
+          if ((Get-FileHash -LiteralPath $reference).Hash -cne (Get-FileHash -LiteralPath (Join-Path $root "payload/$reference")).Hash) { throw '925_RUNTIME_REFERENCE_READBACK_MISMATCH' }
+          Write-Host "UQP_RC_925_RUNTIME_REFERENCE_PASS"
           Write-Host "UQP_RC_APPLICATION_ARTIFACT_READBACK_PASS:files=$($list.Count)"
