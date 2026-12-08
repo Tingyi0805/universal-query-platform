@@ -1,0 +1,146 @@
+name: UQP first production controlled deployment package
+on:
+  push:
+    branches: [release/first-production-20261208]
+    paths:
+      - '.github/workflows/uqp-first-production-package.yml'
+      - 'tools/operator/Update-UQP-Production.ps1'
+      - 'docs/uqp-first-production-deployment.md'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  deployment-zip:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require unchanged accepted provisioning sources
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $allowed=@('.github/workflows/uqp-first-production-package.yml','tools/operator/Update-UQP-Production.ps1','docs/uqp-first-production-deployment.md')
+          $changed=@(git diff --name-only 244fa983e6c9561d3e8d8fb955c80bac719acf7a HEAD)
+          if ($LASTEXITCODE -or @($changed | Where-Object { $_ -notin $allowed }).Count) { throw 'UNVALIDATED_SOURCE_CHANGE' }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.1
+          architecture: x64
+      - name: Fetch exact verified candidate and CI evidence
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach ($id in @('47785399689','47959392551','47991691708')) {
+            $r=gh run view $id --repo $env:GITHUB_REPOSITORY --json conclusion | ConvertFrom-Json
+            if ($LASTEXITCODE -or $r.conclusion -ne 'success') { throw "REQUIRED_CI_NOT_SUCCESS:$id" }
+          }
+          gh run download 47959392551 --repo $env:GITHUB_REPOSITORY --name 'uqp-first-production-application-candidate' --dir 'candidate-input'
+          if ($LASTEXITCODE) { throw 'ACCEPTED_CANDIDATE_DOWNLOAD_FAILED' }
+      - name: Verify candidate provenance and manifest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=(Resolve-Path 'candidate-input').Path
+          $m=Join-Path $root 'SHA256SUMS.csv'
+          $list=@(Import-Csv -LiteralPath $m)
+          $files=@(Get-ChildItem -LiteralPath $root -Recurse -File -Force | Where-Object { $_.FullName -ne $m })
+          if ($list.Count -ne 13979 -or $files.Count -ne $list.Count) { throw 'CANDIDATE_COUNT_MISMATCH' }
+          $seen=[System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+          foreach ($entry in $list) {
+            $rel=[string]$entry.Path
+            if (!$seen.Add($rel) -or $rel -match '(^[\\/]|^[A-Za-z]:|(^|[\\/])\.\.([\\/]|$))') { throw 'CANDIDATE_PATH_INVALID' }
+            $p=Join-Path $root $rel
+            if (!(Test-Path -LiteralPath $p -PathType Leaf) -or (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash -ine [string]$entry.SHA256) { throw "CANDIDATE_HASH_MISMATCH:$rel" }
+          }
+          $info=Get-Content -LiteralPath (Join-Path $root 'BUILD-INFO.json') -Raw | ConvertFrom-Json
+          if ($info.commit -cne '1f05dd1a8774022f7142037dbdbd81b27c826a07' -or $info.runId -cne '47959392551' -or $info.releaseStatus -cne 'APPLICATION_CANDIDATE_NOT_DEPLOYABLE' -or $info.acceptedCiRun -cne '47785399689') { throw 'CANDIDATE_ID_MISMATCH' }
+          Write-Host 'UQP_ACCEPTED_APPLICATION_READBACK_PASS'
+      - name: Compile only the validated provisioning tool for inclusion
+        working-directory: server
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          npm install --global npm@12.2.1
+          if ($LASTEXITCODE) { throw 'NPM_PIN_FAILED' }
+          npm ci --ignore-scripts
+          if ($LASTEXITCODE) { throw 'NPM_CI_FAILED' }
+          npm run build
+          if ($LASTEXITCODE) { throw 'PROVISION_BUILD_FAILED' }
+      - name: Assemble single controlled deployment ZIP payload
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=Join-Path $env:GITHUB_WORKSPACE 'production-release'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item -LiteralPath 'candidate-input/payload' -Destination "$out/payload" -Recurse
+          Copy-Item -LiteralPath 'server/dist/scripts/firstProductionProvisioning.js' -Destination "$out/payload/server/dist/scripts/firstProductionProvisioning.js"
+          New-Item -ItemType Directory -Force "$out/payload/database/migrations","$out/payload/database/drafts","$out/payload/database/first-production" | Out-Null
+          Copy-Item 'database/migrations/*.sql' "$out/payload/database/migrations"
+          Copy-Item -LiteralPath 'database/drafts/924_dataset_security_scope_binding.sql' -Destination "$out/payload/database/drafts"
+          Copy-Item 'database/first-production/*.sql' "$out/payload/database/first-production"
+          if (@(Get-ChildItem "$out/payload/database/migrations" -File).Count -ne 50 -or @(Get-ChildItem "$out/payload/database/first-production" -File).Count -ne 5) { throw 'SQL_INVENTORY_MISMATCH' }
+          Copy-Item -LiteralPath 'tools/operator/Update-UQP-Production.ps1' -Destination "$out/Update-UQP-Production.ps1"
+          Copy-Item -LiteralPath 'docs/uqp-first-production-deployment.md' -Destination "$out/README-START-HERE.md"
+          $candidate=Get-Content 'candidate-input/BUILD-INFO.json' -Raw | ConvertFrom-Json
+          [ordered]@{commit=$candidate.commit;runId=$env:GITHUB_RUN_ID;applicationRun='47959392551';provisioningCommit='244fa983e6c9561d3e8d8fb955c80bac719acf7a';provisioningCiRun='47991691708';packageCommit=$env:GITHUB_SHA;releaseStatus='CONTROLLED_DEPLOYMENT_PACKAGE';assets=$candidate.assets} | ConvertTo-Json -Depth 4 | Set-Content "$out/BUILD-INFO.json" -Encoding utf8
+          $errors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$out/Update-UQP-Production.ps1",[ref]$null,[ref]$errors)
+          if ($errors.Count) { throw "UPDATE_SCRIPT_SYNTAX_FAILED:$($errors[0])" }
+          $list=@(Get-ChildItem -LiteralPath $out -Recurse -File -Force | Sort-Object FullName | ForEach-Object {
+            [pscustomobject]@{Path=$_.FullName.Substring($out.Length+1).Replace('\','/');SHA256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
+          })
+          $list | Export-Csv -LiteralPath "$out/SHA256SUMS.csv" -NoTypeInformation -Encoding utf8
+          & "$out/Update-UQP-Production.ps1" -VerifyOnly
+          Write-Host "UQP_PRODUCTION_PACKAGE_BUILT:files=$($list.Count)"
+      - name: Upload single Windows production ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: uqp-first-production-deployment
+          path: production-release/
+          retention-days: 30
+          include-hidden-files: true
+          compression-level: 6
+          if-no-files-found: error
+      - name: Download and verify actual uploaded ZIP
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $ok=$false
+          for ($i=1;$i -le 8;$i++) {
+            Remove-Item 'production-readback' -Recurse -Force -ErrorAction SilentlyContinue
+            gh run download $env:GITHUB_RUN_ID --repo $env:GITHUB_REPOSITORY --name 'uqp-first-production-deployment' --dir 'production-readback'
+            if (!$LASTEXITCODE) { $ok=$true;break }
+            Start-Sleep -Seconds 5
+          }
+          if (!$ok) { throw 'PRODUCTION_READBACK_FAILED' }
+          & './production-readback/Update-UQP-Production.ps1' -VerifyOnly
+          $info=Get-Content './production-readback/BUILD-INFO.json' -Raw | ConvertFrom-Json
+          if ($info.runId -cne $env:GITHUB_RUN_ID -or $info.packageCommit -cne $env:GITHUB_SHA) { throw 'PRODUCTION_READBACK_ID_MISMATCH' }
+          Write-Host 'UQP_PRODUCTION_ZIP_READBACK_PASS'
+      - name: Exercise actual binary replacement on disposable Windows runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if (Test-Path C:\UQP) { throw 'CI_FIXTURE_ALREADY_EXISTS' }
+          New-Item -ItemType Directory -Force C:\UQP\server\dist,C:\UQP\server\node_modules,C:\UQP\client\dist | Out-Null
+          'old-server' | Set-Content C:\UQP\server\dist\server.js
+          'old-package' | Set-Content C:\UQP\server\package.json
+          'old-client' | Set-Content C:\UQP\client\dist\index.html
+          'old-dependency' | Set-Content C:\UQP\server\node_modules\ci.txt
+          'ci-web-config' | Set-Content C:\UQP\client\dist\web.config
+          @('PORT=3200','PLATFORM_DB_DATABASE=UQP_Fresh_CI') | Set-Content C:\UQP\server\.env
+          $envHash=(Get-FileHash C:\UQP\server\.env).Hash
+          $webHash=(Get-FileHash C:\UQP\client\dist\web.config).Hash
+          & './production-readback/Update-UQP-Production.ps1' -ExpectedDatabase UQP_Fresh_CI -IConfirmProductionDeployment -IConfirmDatabaseReadyAndJwtRotated
+          if ((Get-FileHash C:\UQP\server\.env).Hash -cne $envHash -or (Get-FileHash C:\UQP\client\dist\web.config).Hash -cne $webHash) { throw 'CI_CONFIG_CHANGED' }
+          if (!(Test-Path 'C:\UQP\tools\sqlserver-acceptance\drafts\925\925_dataset_display_policy.sql')) { throw 'CI_RUNTIME_REFERENCE_MISSING' }
+          if (@(Get-ChildItem C:\UQP_Backup -Directory -Filter 'Production-before-*').Count -ne 1) { throw 'CI_BACKUP_MISSING' }
+          Write-Host 'UQP_PRODUCTION_WINDOWS_REPLACEMENT_PASS'
