@@ -239,3 +239,37 @@ test("master selection never returns partial panes when sibling access is revoke
   if(failure!=="foreign")await assert.rejects(f.service.act(1,r.contextId,"a",f.identity,{kind:"PAGE",controls:hierarchyPageSchema.parse({})},f.meta),/CONTEXT_NOT_FOUND/);
  }
 });
+
+test("master panel paging keeps sibling positions, exact source witnesses and server-owned row bindings",async()=>{
+ const f=masterFixture(),r:any=await f.service.create(1,"a",{},f.identity,f.meta);
+ const row=r.rowRefs[0];
+ await f.service.master(1,r.contextId,"a",f.identity,row,f.meta);
+ const p2=await f.service.master(1,r.contextId,"a",f.identity,row,f.meta,{panelId:"treatments",page:2});
+ assert.deepEqual(p2.panels.map(p=>p.pagination.page),[1,2]);
+ const p3=await f.service.master(1,r.contextId,"a",f.identity,row,f.meta,{panelId:"open",page:3});
+ assert.deepEqual(p3.panels.map(p=>p.pagination.page),[3,2]);
+ assert(f.state.pages.filter(p=>p.queryId!==1).every(p=>p.values.KEY===11));
+ assert.equal(f.state.successes,7);
+ assert.deepEqual((f.state.pages.filter(p=>p.queryId!==1).at(-1)!.plan as any).expectedWitness,f.state.childWitness);
+ const reset=await f.service.master(1,r.contextId,"a",f.identity,row,f.meta);
+ assert.deepEqual(reset.panels.map(p=>p.pagination.page),[1,1]);
+});
+test("master paging refuses unknown/stale selection, sibling authorization drift and changed source",async()=>{
+ for(const failure of ["before-selection","unknown-panel","sibling-denied","source-changed","parent-page"]){
+  const f=masterFixture(),r:any=await f.service.create(1,"a",{},f.identity,f.meta);let row=r.rowRefs[0];
+  if(failure!=="before-selection")await f.service.master(1,r.contextId,"a",f.identity,row,f.meta);
+  if(failure==="sibling-denied")f.state.denied=3;
+  if(failure==="source-changed")f.state.childWitness="4:"+"a".repeat(64);
+  if(failure==="parent-page"){const next:any=await f.service.act(1,r.contextId,"a",f.identity,{kind:"PAGE",controls:hierarchyPageSchema.parse({page:2})},f.meta);row=next.rowRefs[0];}
+  await assert.rejects(f.service.master(1,r.contextId,"a",f.identity,row,f.meta,{panelId:failure==="unknown-panel"?"fake":"open",page:2}));
+  await assert.rejects(f.service.act(1,r.contextId,"a",f.identity,{kind:"PAGE",controls:hierarchyPageSchema.parse({})},f.meta),/CONTEXT_NOT_FOUND/);
+ }
+});
+test("PIN master paging uses current device page policy and rejects revoked panel",async()=>{
+ const f=masterFixture();f.state.pin=true;f.state.pinApproved=true;f.state.managerApproved=true;f.state.pinPagePolicy={mode:"FIXED",pageSize:10};
+ const r:any=await f.pinService.create(1,"owner",{},f.identity,f.meta);
+ const first=await f.pinService.master(1,r.contextId,"owner",f.identity,r.rowRefs[0],f.meta);
+ assert(first.panels.every(p=>p.pagination.pageSize===10));
+ f.state.pinDenied=3;
+ await assert.rejects(f.pinService.master(1,r.contextId,"owner",f.identity,r.rowRefs[0],f.meta,{panelId:"open",page:1}));
+});

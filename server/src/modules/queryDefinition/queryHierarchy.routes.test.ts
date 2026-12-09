@@ -66,3 +66,15 @@ test("master route accepts only an opaque row handle and returns independent aut
  assert.equal(response.status,200);assert.match(response.headers.get("cache-control")!,/no-store/);
  const body:any=await response.json();assert.equal(body.panels.length,1);assert.equal(body.panels[0].id,"open");assert(!("rowRefs" in body.panels[0]));
 });
+
+test("master paging accepts only the selected row, configured panel id and integer page",async t=>{
+ const f=await setup(t);f.state.graph.nodes[0]!.layout="MASTER_DETAIL";
+ const root:any=await (await f.call("1/hierarchy/contexts",{values:{}})).json();
+ const path=`1/hierarchy/contexts/${root.contextId}/master`,rowRef=root.rowRefs[0];
+ assert.equal((await f.call(path,{rowRef})).status,200);
+ for(const extra of [{panelId:"open"},{page:2},{panelId:"open",page:0},{panelId:"open",page:1.5},{panelId:"open",page:2,values:{KEY:99}}]){
+  assert.equal((await f.call(path,{rowRef,...extra})).status,400);
+ }
+ const response=await f.call(path,{rowRef,panelId:"open",page:2});
+ assert.equal(response.status,200);assert.equal((await response.json()).panels[0].pagination.page,2);
+});

@@ -38,7 +38,9 @@ export function createQueryHierarchyRouter(deps=hierarchyRouteDependencies,pinId
    const owner=createHash("sha256").update(sessionKey===null?req.headers.authorization??"":`PIN:${sessionKey}`).digest("hex"),meta={ipAddress:getClientIp(req),userAgent:req.get("user-agent")??null};
    if(kind==="CREATE"){const body=z.object({values}).strict().parse(req.body);res.json(await deps.service.create(root,owner,body.values,identity,meta));return;}
    const context=ref.parse(req.params.contextId);
-   if(kind==="MASTER"){const body=z.object({rowRef:ref}).strict().parse(req.body);res.json(await deps.service.master(root,context,owner,identity,body.rowRef,meta));return;}
+   if(kind==="MASTER"){const body=z.union([z.object({rowRef:ref}).strict(),z.object({rowRef:ref,panelId:z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,39}$/),page:z.number().int().min(1).max(1000000)}).strict()]).parse(req.body);
+    const change="panelId" in body?{panelId:body.panelId,page:body.page}:undefined;
+    res.json(await deps.service.master(root,context,owner,identity,body.rowRef,meta,change));return;}
    if(kind==="NAVIGATE"){const body=z.object({edge:z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,39}$/),rowRef:ref}).strict().parse(req.body);
     res.json(await deps.service.act(root,context,owner,identity,{kind,...body},meta));return;}
    const body=kind==="PAGE"?hierarchyPageSchema.parse(req.body):z.object({}).strict().parse(req.body??{});

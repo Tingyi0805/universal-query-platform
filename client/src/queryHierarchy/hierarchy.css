@@ -314,3 +314,7 @@
 .hierarchy-master-scroll { min-width: 0; overflow: auto; }
 .hierarchy-master-scroll .hierarchy-table-shell { max-height: none; }
 @media (max-width: 640px) { .hierarchy-master { grid-template-columns: minmax(0,1fr); } .hierarchy-master-list { max-height: 35vh; } }
+
+.hierarchy-panel-pagination { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; padding-top: 8px; }
+.hierarchy-panel-pagination button { min-height: 44px; }
+.hierarchy-panel-pagination span { font-size: var(--hierarchy-caption,14px); }

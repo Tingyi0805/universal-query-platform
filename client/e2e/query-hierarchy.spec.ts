@@ -3,6 +3,7 @@ import {test,expect,type Page} from "@playwright/test";
 const context="A".repeat(43),row="B".repeat(43);
 const detailText="合成病歷第一行\n\n第二段：<script>不執行</script>\n"+ "長文字測試".repeat(180);
 async function setup(page:Page,trigger="ROW",display="PAGE",detail=false,master=false){
+ const panelPages:Record<string,number>={open:1,note:1};
  const state={byDepth:{1:{page:1,search:null,sort:null},2:{page:1,search:null,sort:null}} as Record<number,{page:number;search:any;sort:any}>,depth:1,page:1,revision:"1".repeat(16),deny:false,missing:false,hold:false,release:(()=>{}) as ()=>void,
   calls:[] as {path:string;body:any;authorization:string|undefined}[],configWrites:[] as any[],portalWrites:[] as any[],portalVisibility:{1:true,2:true} as Record<number,boolean>};
  await page.addInitScript(()=>sessionStorage.setItem("uqp.auth",JSON.stringify({accessToken:"synthetic-A",user:{id:8,username:"A",displayName:"合成管理員",permissions:["VIEW_QUERY","EXECUTE_QUERY","DESIGN_QUERY","PUBLISH_QUERY","MANAGE_USERS"]}})));
@@ -26,9 +27,10 @@ async function setup(page:Page,trigger="ROW",display="PAGE",detail=false,master=
    if(r.method()==="DELETE"){await route.fulfill({json:{status:"OK"}});return;}
    if(state.deny){await route.fulfill({status:403,json:{error:{code:"QUERY_DELIVERY_FORBIDDEN",message:"SQL SECRET SYNTHETIC",requestId:"12345678-1234-1234-1234-123456789abc"}}});return;}
    if(path.endsWith("/master")){
+    if(body.panelId)panelPages[body.panelId]=body.page;else{panelPages.open=1;panelPages.note=1;}
     const suffix=body.rowRef===row?"第一筆":"第二筆";
     const base=view();
-    const panel=(id:string,label:string,layout:string,value:string)=>({id,label,layout,query:{name:label},columns:base.columns,result:{columns:base.result.columns,rows:[{ID:1,NAME:value}]},pagination:{page:1,pageSize:10,totalRows:1,totalPages:1,capped:false}});
+    const panel=(id:string,label:string,layout:string,value:string)=>({id,label,layout,query:{name:label},columns:base.columns,result:{columns:base.result.columns,rows:[{ID:1,NAME:value}]},pagination:{page:panelPages[id],pageSize:10,totalRows:30,totalPages:3,capped:false}});
     const result={contextId:context,expiresAtUtc:new Date(Date.now()+120000).toISOString(),rowRef:body.rowRef,panels:[panel("open","治療紀錄","TABLE",suffix+"治療紀錄"),panel("note","病歷內容","DETAIL",suffix+"病歷\n第二行")]};
     if(state.hold)await new Promise<void>(resolve=>{state.release=resolve;});
     await route.fulfill({json:result}).catch(()=>{});return;
@@ -215,4 +217,21 @@ test("Publisher saves MASTER_DETAIL dimensions and leaf layout",async({page})=>{
  await page.getByRole("button",{name:"儲存多層查詢設定"}).click();await expect(page.getByText(/多層設定與稽核已儲存/)).toBeVisible();
  expect(s.configWrites[0].graph.nodes[0]).toMatchObject({layout:"MASTER_DETAIL",masterWidth:40});
  expect(s.configWrites[0].graph.nodes[1].layout).toBe("DETAIL");expect(s.configWrites[0].graph.edges[0].panelHeight).toBe(480);
+});
+
+test("MASTER_DETAIL independent panel pagination keeps sibling pages and resets on row change",async({page})=>{
+ const s=await setup(page,"ROW","PAGE",false,true);await open(page);
+ await page.getByRole("button",{name:/主層頁1/}).click();
+ const treatment=page.getByRole("navigation",{name:"治療紀錄 分頁"}),note=page.getByRole("navigation",{name:"病歷內容 分頁"});
+ await expect(treatment).toContainText("第 1 / 3 頁");await expect(note).toContainText("第 1 / 3 頁");
+ await treatment.getByRole("button",{name:"下一頁"}).click();
+ await expect(treatment).toContainText("第 2 / 3 頁");await expect(note).toContainText("第 1 / 3 頁");
+ expect(s.calls.filter(c=>c.path.endsWith("/master")).at(-1)?.body).toEqual({rowRef:row,panelId:"open",page:2});
+ await note.getByRole("button",{name:"下一頁"}).click();
+ await expect(treatment).toContainText("第 2 / 3 頁");await expect(note).toContainText("第 2 / 3 頁");
+ await page.getByRole("button",{name:/第二筆主清單/}).click();
+ await expect(treatment).toContainText("第 1 / 3 頁");await expect(note).toContainText("第 1 / 3 頁");
+ s.deny=true;await note.getByRole("button",{name:"下一頁"}).click();
+ await expect(page.getByRole("alert")).toContainText("QUERY_DELIVERY_FORBIDDEN");
+ await expect(page.locator(".hierarchy-master")).toHaveCount(0);
 });
