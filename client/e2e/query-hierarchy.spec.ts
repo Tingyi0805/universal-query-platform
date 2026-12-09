@@ -2,14 +2,14 @@ import {test,expect,type Page} from "@playwright/test";
 // Actual QueryRuntime/Publisher UI with synthetic HTTP fixtures. No database or production PIN claim.
 const context="A".repeat(43),row="B".repeat(43);
 const detailText="合成病歷第一行\n\n第二段：<script>不執行</script>\n"+ "長文字測試".repeat(180);
-async function setup(page:Page,trigger="ROW",display="PAGE",detail=false){
+async function setup(page:Page,trigger="ROW",display="PAGE",detail=false,master=false){
  const state={byDepth:{1:{page:1,search:null,sort:null},2:{page:1,search:null,sort:null}} as Record<number,{page:number;search:any;sort:any}>,depth:1,page:1,revision:"1".repeat(16),deny:false,missing:false,hold:false,release:(()=>{}) as ()=>void,
   calls:[] as {path:string;body:any;authorization:string|undefined}[],configWrites:[] as any[],portalWrites:[] as any[],portalVisibility:{1:true,2:true} as Record<number,boolean>};
  await page.addInitScript(()=>sessionStorage.setItem("uqp.auth",JSON.stringify({accessToken:"synthetic-A",user:{id:8,username:"A",displayName:"合成管理員",permissions:["VIEW_QUERY","EXECUTE_QUERY","DESIGN_QUERY","PUBLISH_QUERY","MANAGE_USERS"]}})));
- const view=()=>({contextId:context,expiresAtUtc:new Date(Date.now()+120000).toISOString(),depth:state.depth,trail:state.depth===1?["合成主層"]:["合成主層","合成明細"],query:{name:state.depth===1?"合成主層":"合成明細"},layout:state.depth===1?"TABLE":detail?"DETAIL":"CARDS",
-  controls:state.byDepth[state.depth],result:{columns:[{name:"ID"},{name:"NAME"}],rows:[{ID:11,NAME:state.depth===1?`主層頁${state.page}`:detail?detailText:"合成遮蔽○"}]},
-  pagination:{page:state.page,pageSize:1,totalRows:3,totalPages:3,capped:false},columns:[{key:"c0",name:"ID",label:"識別",canFilter:true,alignment:"LEFT"},{key:"c1",name:"NAME",label:"姓名",canFilter:false,alignment:"LEFT"}],rowRefs:[row],
-  actions:state.depth===1?[{id:"open",label:"看明細",trigger,display,columnKey:trigger==="COLUMN"?"c0":null}]:[]});
+ const view=()=>({contextId:context,expiresAtUtc:new Date(Date.now()+120000).toISOString(),depth:state.depth,trail:state.depth===1?["合成主層"]:["合成主層","合成明細"],query:{name:state.depth===1?"合成主層":"合成明細"},layout:state.depth===1?(master?"MASTER_DETAIL":"TABLE"):detail?"DETAIL":"CARDS",masterWidth:35,
+  controls:state.byDepth[state.depth],result:{columns:[{name:"ID"},{name:"NAME"}],rows:[{ID:11,NAME:state.depth===1?`主層頁${state.page}`:detail?detailText:"合成遮蔽○"},...(master?[{ID:22,NAME:"第二筆主清單"}]:[])]},
+  pagination:{page:state.page,pageSize:1,totalRows:3,totalPages:3,capped:false},columns:[{key:"c0",name:"ID",label:"識別",canFilter:true,alignment:"LEFT"},{key:"c1",name:"NAME",label:"姓名",canFilter:false,alignment:"LEFT"}],rowRefs:master?[row,"C".repeat(43)]:[row],
+  actions:state.depth===1?[{id:"open",label:"看明細",trigger,display,columnKey:trigger==="COLUMN"?"c0":null},...(master?[{id:"note",label:"病歷內容",trigger:"MORE",display:"PAGE",columnKey:null}]:[])]:[]});
  const options=(id:number)=>({columns:[{name:"ID",label:"識別",canBind:true},{name:"NAME",label:"姓名",canBind:false}],parameters:id===1?[]:[{name:"KEY",dataType:"NUMBER",controlType:"NUMBER"}]});
  const query=(id:number)=>({id,code:`Q${id}`,name:id===1?"合成主層":"合成子層",description:null,category:null,categoryId:null,icon:"Table2",datasetId:id,sortOrder:0,isPublished:true,isActive:true,isArchived:false,allowExcelExport:true,auditCount:0,canView:true,canExecute:true,canExport:false,showInPortal:state.portalVisibility[id],isFavorite:id===2,lastUsedAtUtc:new Date().toISOString()});
  await page.route(url=>url.pathname.startsWith("/api/"),async route=>{
@@ -25,6 +25,14 @@ async function setup(page:Page,trigger="ROW",display="PAGE",detail=false){
    }
    if(r.method()==="DELETE"){await route.fulfill({json:{status:"OK"}});return;}
    if(state.deny){await route.fulfill({status:403,json:{error:{code:"QUERY_DELIVERY_FORBIDDEN",message:"SQL SECRET SYNTHETIC",requestId:"12345678-1234-1234-1234-123456789abc"}}});return;}
+   if(path.endsWith("/master")){
+    const suffix=body.rowRef===row?"第一筆":"第二筆";
+    const base=view();
+    const panel=(id:string,label:string,layout:string,value:string)=>({id,label,layout,query:{name:label},columns:base.columns,result:{columns:base.result.columns,rows:[{ID:1,NAME:value}]},pagination:{page:1,pageSize:10,totalRows:1,totalPages:1,capped:false}});
+    const result={contextId:context,expiresAtUtc:new Date(Date.now()+120000).toISOString(),rowRef:body.rowRef,panels:[panel("open","治療紀錄","TABLE",suffix+"治療紀錄"),panel("note","病歷內容","DETAIL",suffix+"病歷\n第二行")]};
+    if(state.hold)await new Promise<void>(resolve=>{state.release=resolve;});
+    await route.fulfill({json:result}).catch(()=>{});return;
+   }
    if(path.endsWith("/contexts")){state.depth=1;state.byDepth[1]={page:1,search:null,sort:null};}
    if(path.endsWith("/navigate")){state.depth=2;state.byDepth[2]={page:1,search:null,sort:null};}
    if(path.endsWith("/back"))state.depth=1;
@@ -171,4 +179,40 @@ test("DETAIL displays authorized text as plain text, preserves paragraphs and id
  await page.evaluate(()=>window.dispatchEvent(new Event("uqp-interactive-clear")));
  await expect(detail).toHaveCount(0);
  await expect(page.getByText("合成病歷第一行",{exact:false})).toHaveCount(0);
+});
+
+test("MASTER_DETAIL keeps the master list, switches two panels, and clears previous results on failure",async({page})=>{
+ const s=await setup(page,"ROW","PAGE",false,true);await open(page);
+ await page.getByRole("button",{name:/主層頁1/}).click();
+ await expect(page.getByText("第一筆治療紀錄",{exact:true})).toBeVisible();
+ await expect(page.getByText("第一筆病歷 第二行",{exact:true})).toBeVisible();
+ expect(s.calls.find(c=>c.path.endsWith("/master"))?.body).toEqual({rowRef:row});
+ s.hold=true;await page.getByRole("button",{name:/第二筆主清單/}).click();
+ await expect.poll(()=>s.calls.filter(c=>c.path.endsWith("/master")).length).toBe(2);
+ await expect(page.getByText("第一筆治療紀錄",{exact:true})).toHaveCount(0);
+ s.release();await expect(page.getByText("第二筆治療紀錄",{exact:true})).toBeVisible();s.hold=false;
+ s.deny=true;await page.getByRole("button",{name:/主層頁1/}).click();
+ await expect(page.getByRole("alert")).toContainText("QUERY_DELIVERY_FORBIDDEN");
+ await expect(page.getByText("第二筆治療紀錄",{exact:true})).toHaveCount(0);
+ await expect(page.locator(".hierarchy-master")).toHaveCount(0);
+});
+test("MASTER_DETAIL mobile clears delayed sibling results when identity is cleared",async({page})=>{
+ await page.setViewportSize({width:390,height:844});const s=await setup(page,"ROW","PAGE",false,true);await open(page);
+ s.hold=true;await page.getByRole("button",{name:/主層頁1/}).click();
+ await expect.poll(()=>s.calls.some(c=>c.path.endsWith("/master"))).toBe(true);
+ await page.evaluate(()=>window.dispatchEvent(new Event("uqp-interactive-clear")));s.release();
+ await expect(page.locator(".hierarchy-master")).toHaveCount(0);
+ await expect(page.getByText("第一筆治療紀錄",{exact:true})).toHaveCount(0);
+});
+test("Publisher saves MASTER_DETAIL dimensions and leaf layout",async({page})=>{
+ const s=await setup(page);await page.goto("/designer/queries");
+ await page.locator(".query-list-item").filter({has:page.getByText("合成主層",{exact:true})}).click();
+ await page.getByLabel("root 排序鍵").selectOption("ID");await page.getByLabel("root 版型").selectOption("MASTER_DETAIL");
+ await page.getByLabel("root 左側清單寬度").selectOption("40");
+ await page.getByLabel("子層 Query").selectOption("2");await page.getByRole("button",{name:"新增父子關聯"}).click();
+ await page.getByLabel("q2 排序鍵").selectOption("ID");await page.getByLabel("q2 版型").selectOption("DETAIL");
+ await page.getByLabel(/映射 edge.* KEY/).selectOption("ID");await page.getByLabel(/edge.* 區域高度/).selectOption("480");
+ await page.getByRole("button",{name:"儲存多層查詢設定"}).click();await expect(page.getByText(/多層設定與稽核已儲存/)).toBeVisible();
+ expect(s.configWrites[0].graph.nodes[0]).toMatchObject({layout:"MASTER_DETAIL",masterWidth:40});
+ expect(s.configWrites[0].graph.nodes[1].layout).toBe("DETAIL");expect(s.configWrites[0].graph.edges[0].panelHeight).toBe(480);
 });

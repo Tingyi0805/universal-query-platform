@@ -5,20 +5,54 @@ import {pageSizeOptions} from "../security/workstationPagePolicy";
 import {TouchQueryInput} from "../components/TouchQueryInput";
 import "./hierarchy.css";
 type Controls={page:number;pageSize?:number;search:{column:string;text:string}|null;sort:{column:string;direction:"ASC"|"DESC"}|null};
-type View={contextId:string;expiresAtUtc:string;depth:number;trail:string[];query:{name:string};layout:"TABLE"|"CARDS"|"DETAIL";controls:Controls;pageSizeFixed?:boolean;
+type View={contextId:string;expiresAtUtc:string;depth:number;trail:string[];query:{name:string};layout:"TABLE"|"CARDS"|"DETAIL"|"MASTER_DETAIL";masterWidth?:number;controls:Controls;pageSizeFixed?:boolean;
  result:{columns:{name:string}[];rows:Record<string,unknown>[]};pagination:{page:number;pageSize:number;totalRows:number;totalPages:number;capped:boolean};
  columns:{key:string;name:string;label:string;canFilter:boolean;alignment:string}[];rowRefs:string[];
- actions:{id:string;label:string;trigger:"ROW"|"COLUMN"|"MORE";display:"PAGE"|"PANEL"|"MODAL";columnKey:string|null}[]};
+ actions:{id:string;label:string;trigger:"ROW"|"COLUMN"|"MORE";display:"PAGE"|"PANEL"|"MODAL";panelHeight?:number;columnKey:string|null}[]};
 const ref=/^[A-Za-z0-9_-]{43}$/;
 function checked(v:View):View{
  if(!v||!ref.test(v.contextId)||!Number.isFinite(Date.parse(v.expiresAtUtc))||Date.parse(v.expiresAtUtc)<=Date.now()||!Number.isInteger(v.depth)||v.depth<1||v.depth>5||
-  !["TABLE","CARDS","DETAIL"].includes(v.layout)||!Array.isArray(v.trail)||v.trail.length!==v.depth||!Array.isArray(v.result?.rows)||v.result.rows.length>100||
+  !["TABLE","CARDS","DETAIL","MASTER_DETAIL"].includes(v.layout)||!Array.isArray(v.trail)||v.trail.length!==v.depth||!Array.isArray(v.result?.rows)||v.result.rows.length>100||
   !Array.isArray(v.rowRefs)||v.rowRefs.length!==v.result.rows.length||v.rowRefs.some(r=>!ref.test(r))||!Array.isArray(v.columns)||!Array.isArray(v.actions)||
   ![v.pagination?.page,v.pagination?.pageSize,v.pagination?.totalRows,v.pagination?.totalPages].every(Number.isSafeInteger)||
   v.pagination.page<1||v.pagination.pageSize<1||v.pagination.pageSize>100||v.pagination.totalRows<0||v.pagination.page>v.pagination.totalPages||
   v.columns.some(c=>!/^c[0-9]{1,3}$/.test(c.key)||typeof c.name!=="string"||typeof c.label!=="string")||
   v.actions.some(a=>!["ROW","COLUMN","MORE"].includes(a.trigger)||!["PAGE","PANEL","MODAL"].includes(a.display)))throw Error("HIERARCHY_RESPONSE_INVALID");
  return v;
+}
+type MasterPanel=Pick<View,"query"|"result"|"columns"|"pagination">&{id:string;label:string;layout:"TABLE"|"CARDS"|"DETAIL"};
+type MasterSelection={contextId:string;expiresAtUtc:string;rowRef:string;panels:MasterPanel[]};
+function checkedMaster(v:MasterSelection,parent:View,rowRef:string):MasterSelection{
+ if(!v||v.contextId!==parent.contextId||v.rowRef!==rowRef||!Number.isFinite(Date.parse(v.expiresAtUtc))||Date.parse(v.expiresAtUtc)<=Date.now()||
+  !Array.isArray(v.panels)||v.panels.length<1||v.panels.length>4||v.panels.length!==parent.actions.length||
+  v.panels.some((p,i)=>!p||p.id!==parent.actions[i]?.id||typeof p.label!=="string"||typeof p.query?.name!=="string"||
+   !["TABLE","CARDS","DETAIL"].includes(p.layout)||!Array.isArray(p.result?.rows)||p.result.rows.length>100||
+   !Array.isArray(p.columns)||p.columns.some(c=>!/^c[0-9]{1,3}$/.test(c.key)||typeof c.name!=="string"||typeof c.label!=="string")||
+   ![p.pagination?.page,p.pagination?.pageSize,p.pagination?.totalRows,p.pagination?.totalPages].every(Number.isSafeInteger)||
+   p.pagination.page!==1||p.pagination.pageSize<1||p.pagination.pageSize>100||p.pagination.totalRows<0||p.pagination.totalPages<1))
+  throw Error("HIERARCHY_RESPONSE_INVALID");
+ return v;
+}
+const safeSize=(value:number|undefined,min:number,max:number,fallback:number)=>Number.isInteger(value)&&value!>=min&&value!<=max?value!:fallback;
+function MasterResults({view,selection,busy,onSelect,onSort}:{view:View;selection:MasterSelection|null;busy:boolean;onSelect:(i:number)=>void;onSort:(key:string)=>void}){
+ return <div className="hierarchy-master" style={{"--master-width":safeSize(view.masterWidth,25,60,30)+"%"} as import("react").CSSProperties}>
+  <section className="hierarchy-master-list" aria-label="主查詢清單">
+   <div className="hierarchy-master-sort">{view.columns.filter(c=>c.canFilter).map(c=><button key={c.key} type="button" className="secondary-button" disabled={busy} onClick={()=>onSort(c.key)}>{c.label} {view.controls.sort?.column===c.key?(view.controls.sort.direction==="ASC"?"↑":"↓"):"↕"}</button>)}</div>
+   {view.result.rows.map((row,i)=><button key={view.rowRefs[i]} type="button" className="hierarchy-master-row" aria-pressed={selection?.rowRef===view.rowRefs[i]} disabled={busy} onClick={()=>onSelect(i)}>{view.columns.map(c=><span key={c.key}><small>{c.label}</small><span>{row[c.name]==null?"—":String(row[c.name])}</span></span>)}</button>)}
+  </section>
+  <div className="hierarchy-master-panels" aria-label="連動明細">
+   {!selection&&<p role="status" className="hierarchy-hint">{busy?"正在取得關聯明細…":"請選擇左側資料，以顯示關聯明細。"}</p>}
+   {selection?.panels.map((p,i)=><section className="hierarchy-master-panel" key={p.id} aria-label={p.label}>
+    <header><h3>{p.label}</h3><span>{p.query.name} · 共 {p.pagination.totalRows} 筆</span></header>
+    <div className="hierarchy-master-scroll" style={{maxHeight:safeSize(view.actions[i]?.panelHeight,160,900,360)}}>
+     {p.layout==="TABLE"?<div className="runtime-table-wrap hierarchy-table-shell"><table><thead><tr>{p.columns.map(c=><th key={c.key}>{c.label}</th>)}</tr></thead><tbody>{p.result.rows.map((row,index)=><tr key={index}>{p.columns.map(c=><td key={c.key}>{row[c.name]==null?"—":String(row[c.name])}</td>)}</tr>)}</tbody></table></div>:<div className={p.layout==="DETAIL"?"hierarchy-cards hierarchy-detail":"hierarchy-cards"}>{p.result.rows.map((row,index)=><article key={index}><dl>{p.columns.map(c=><div key={c.key}><dt>{c.label}</dt><dd>{row[c.name]==null?"—":String(row[c.name])}</dd></div>)}</dl></article>)}</div>}
+     {!p.result.rows.length&&<p className="hierarchy-hint">本區域沒有符合條件的資料。</p>}
+    </div>
+    {p.pagination.totalPages>1&&<p className="hierarchy-hint">目前顯示第 1 / {p.pagination.totalPages} 頁。</p>}
+    {p.pagination.capped&&<p className="hierarchy-hint">已達 Dataset 筆數上限，並非來源全部資料。</p>}
+   </section>)}
+  </div>
+ </div>;
 }
 type PinContext={sessionId:string;csrfToken:string};
 export type QueryFontSize="small"|"medium"|"large"|"extra-large";
@@ -30,6 +64,7 @@ function hierarchyPath(queryId:number,pin?:PinContext){return `${pin?"/workstati
 function pinOptions(pin?:PinContext):RequestInit{return pin?{credentials:"same-origin",headers:{"x-workstation-csrf":pin.csrfToken}}:{};}
 export function QueryHierarchyWorkspace({rootQueryId,values,accessToken,onExit,pinSession,onLock,fontSize:preferredFontSize,onFontSizeChange,onContextExpired,refreshSeconds=0,refreshControl,fullscreenControl}:{rootQueryId:number;values:Record<string,unknown>;accessToken:string|null;onExit:()=>void;pinSession?:PinContext;onLock?:()=>void}&FontPreference){
  const base=hierarchyPath(rootQueryId,pinSession),[view,setView]=useState<View|null>(null),[busy,setBusy]=useState(false),[message,setMessage]=useState("");
+ const [selection,setSelection]=useState<MasterSelection|null>(null);
  const [updatedAt,setUpdatedAt]=useState<number|null>(null);
  const requesting=useRef(false);
  const [localFontSize,setLocalFontSize]=useState<QueryFontSize>("medium");
@@ -41,7 +76,7 @@ export function QueryHierarchyWorkspace({rootQueryId,values,accessToken,onExit,p
  const exit=useRef(onExit);exit.current=onExit;
  function discard(reason="已停止查詢，請重新登入或回主層。"){
   const old=context.current;context.current=null;epoch.current++;fence.current.clear();if(expiry.current)clearTimeout(expiry.current);
-  requesting.current=false;setUpdatedAt(null);setView(null);setSearchText("");setSearchColumn("");setBusy(false);setMessage(reason);setMode("PAGE");
+  requesting.current=false;setUpdatedAt(null);setView(null);setSelection(null);setSearchText("");setSearchColumn("");setBusy(false);setMessage(reason);setMode("PAGE");
   if(old)void apiRequest(base+`/contexts/${old}`,{...pinOptions(pinSession),method:"DELETE",keepalive:true,body:"{}"},pinSession?null:accessToken,()=>false).catch(()=>{});
  }
  function expire(){
@@ -50,10 +85,19 @@ export function QueryHierarchyWorkspace({rootQueryId,values,accessToken,onExit,p
   if(pinSession&&onLock){discard("");onLock();return;}
   discard("查詢階層已到期，已清除資料；請重新回主層。");
  }
- async function request(path:string,body:unknown,display?:"PAGE"|"PANEL"|"MODAL"){
+ async function request(path:string,body:unknown,display?:"PAGE"|"PANEL"|"MODAL",master?:{parent:View;rowRef:string}){
   if(requesting.current||document.hidden)return;
-  requesting.current=true;const current=++epoch.current;fence.current.clear();setBusy(true);setView(null);setMessage("");
-  try{const v=checked(await fence.current.run(signal=>apiRequest<View>(base+path,{...pinOptions(pinSession),method:"POST",signal,body:JSON.stringify(body)},pinSession?null:accessToken,()=>!pinSession&&alive.current&&current===epoch.current)));
+  requesting.current=true;const current=++epoch.current;fence.current.clear();setBusy(true);if(!master)setView(null);setSelection(null);setMessage("");
+  try{
+   if(master){
+    const selected=checkedMaster(await fence.current.run(signal=>apiRequest<MasterSelection>(base+path,{...pinOptions(pinSession),method:"POST",signal,body:JSON.stringify(body)},pinSession?null:accessToken,()=>!pinSession&&alive.current&&current===epoch.current)),master.parent,master.rowRef);
+    if(!alive.current||epoch.current!==current)return;
+    context.current=selected.contextId;setSelection(selected);setView({...master.parent,expiresAtUtc:selected.expiresAtUtc});setUpdatedAt(Date.now());
+    if(expiry.current)clearTimeout(expiry.current);
+    expiry.current=setTimeout(()=>{if(alive.current&&context.current===selected.contextId)expire();},Math.min(2147483647,Date.parse(selected.expiresAtUtc)-Date.now()));
+    return;
+   }
+   const v=checked(await fence.current.run(signal=>apiRequest<View>(base+path,{...pinOptions(pinSession),method:"POST",signal,body:JSON.stringify(body)},pinSession?null:accessToken,()=>!pinSession&&alive.current&&current===epoch.current)));
    if(!alive.current||epoch.current!==current)return;context.current=v.contextId;setView(v);setUpdatedAt(Date.now());setSearchColumn(v.controls.search?.column??v.columns.find(c=>c.canFilter)?.key??"");setSearchText(v.controls.search?.text??"");
    if(display)setMode(display);if(v.depth===1)setMode("PAGE");if(expiry.current)clearTimeout(expiry.current);
    expiry.current=setTimeout(()=>{if(alive.current&&context.current===v.contextId)expire();},Math.min(2147483647,Date.parse(v.expiresAtUtc)-Date.now()));
@@ -103,7 +147,7 @@ export function QueryHierarchyWorkspace({rootQueryId,values,accessToken,onExit,p
  {!view&&!busy&&<button className="primary-button" type="button" onClick={()=>void request("/contexts",{values},"PAGE")}>重新回主層</button>}
  {view&&<><form className="hierarchy-search" onSubmit={search}><label>搜尋欄位<select aria-label="本層搜尋欄位" value={searchColumn} onChange={e=>setSearchColumn(e.target.value)}>{view.columns.filter(c=>c.canFilter).map(c=><option key={c.key} value={c.key}>{c.label}</option>)}</select></label>{pinSession?<TouchQueryInput key={`${view.contextId}:${view.depth}:${view.trail.join("/")}:${searchColumn}`} label="搜尋" ariaLabel="本層搜尋" placeholder="輸入搜尋條件" value={searchText} maxLength={200} disabled={busy} onChange={setSearchText}/>:<label>搜尋<input aria-label="本層搜尋" placeholder="輸入搜尋條件" value={searchText} maxLength={200} onChange={e=>setSearchText(e.target.value)}/></label>}<button className="primary-button" disabled={busy||!searchColumn} type="submit">伺服器搜尋</button></form>
  <div className="hierarchy-results-heading"><h3>查詢結果</h3>{updatedAt!==null&&<span>最後更新時間：{new Date(updatedAt).toLocaleTimeString("zh-TW")}</span>}<span>共 {view.pagination.totalRows.toLocaleString()} 筆 · 每頁 {view.pagination.pageSize} 筆</span></div>
- {view.layout==="TABLE"?<div className="runtime-table-wrap hierarchy-table-shell"><table><thead><tr>{view.columns.map(c=><th key={c.key} aria-sort={view.controls.sort?.column===c.key?(view.controls.sort.direction==="ASC"?"ascending":"descending"):undefined}>{c.canFilter?<button className="runtime-sort-button hierarchy-sort-button" type="button" onClick={()=>page({...view.controls,page:1,sort:{column:c.key,direction:view.controls.sort?.column===c.key&&view.controls.sort.direction==="ASC"?"DESC":"ASC"}})}>{c.label} {view.controls.sort?.column===c.key?(view.controls.sort.direction==="ASC"?"↑":"↓"):"↕"}</button>:c.label}</th>)}{view.actions.some(a=>a.trigger==="MORE")&&<th>操作</th>}</tr></thead><tbody>{view.result.rows.map((row,i)=>{const action=view.actions.find(a=>a.trigger==="ROW");return <tr key={view.rowRefs[i]} tabIndex={action?0:undefined} onClick={()=>action&&go(action,i)} onKeyDown={e=>{if(e.target===e.currentTarget&&(e.key==="Enter"||e.key===" ")&&action){e.preventDefault();go(action,i);}}}>{view.columns.map(c=><td key={c.key} className={c.alignment==="RIGHT"?"hierarchy-align-right":c.alignment==="CENTER"?"hierarchy-align-center":undefined}>{cell(row,c,i)}</td>)}{view.actions.some(a=>a.trigger==="MORE")&&<td>{actions(i)}</td>}</tr>;})}</tbody></table></div>:
+ {view.layout==="MASTER_DETAIL"?<MasterResults view={view} selection={selection} busy={busy} onSelect={i=>{const rowRef=view.rowRefs[i];if(rowRef&&!busy)void request(`/contexts/${view.contextId}/master`,{rowRef},undefined,{parent:view,rowRef});}} onSort={key=>page({...view.controls,page:1,sort:{column:key,direction:view.controls.sort?.column===key&&view.controls.sort.direction==="ASC"?"DESC":"ASC"}})}/>:view.layout==="TABLE"?<div className="runtime-table-wrap hierarchy-table-shell"><table><thead><tr>{view.columns.map(c=><th key={c.key} aria-sort={view.controls.sort?.column===c.key?(view.controls.sort.direction==="ASC"?"ascending":"descending"):undefined}>{c.canFilter?<button className="runtime-sort-button hierarchy-sort-button" type="button" onClick={()=>page({...view.controls,page:1,sort:{column:c.key,direction:view.controls.sort?.column===c.key&&view.controls.sort.direction==="ASC"?"DESC":"ASC"}})}>{c.label} {view.controls.sort?.column===c.key?(view.controls.sort.direction==="ASC"?"↑":"↓"):"↕"}</button>:c.label}</th>)}{view.actions.some(a=>a.trigger==="MORE")&&<th>操作</th>}</tr></thead><tbody>{view.result.rows.map((row,i)=>{const action=view.actions.find(a=>a.trigger==="ROW");return <tr key={view.rowRefs[i]} tabIndex={action?0:undefined} onClick={()=>action&&go(action,i)} onKeyDown={e=>{if(e.target===e.currentTarget&&(e.key==="Enter"||e.key===" ")&&action){e.preventDefault();go(action,i);}}}>{view.columns.map(c=><td key={c.key} className={c.alignment==="RIGHT"?"hierarchy-align-right":c.alignment==="CENTER"?"hierarchy-align-center":undefined}>{cell(row,c,i)}</td>)}{view.actions.some(a=>a.trigger==="MORE")&&<td>{actions(i)}</td>}</tr>;})}</tbody></table></div>:
  <div className={view.layout==="DETAIL"?"hierarchy-cards hierarchy-detail":"hierarchy-cards"}>{view.result.rows.map((row,i)=><article key={view.rowRefs[i]}>{view.actions.filter(a=>a.trigger==="ROW").map(a=><button className="primary-button" key={a.id} type="button" onClick={()=>go(a,i)}>{a.label}</button>)}<dl>{view.columns.map(c=><div key={c.key}><dt>{c.label}</dt><dd>{cell(row,c,i)}</dd></div>)}</dl>{actions(i)}</article>)}</div>}
  {!view.result.rows.length&&<p className="empty-state hierarchy-hint">本層沒有符合條件的資料。</p>}
  <nav className="runtime-pagination hierarchy-pagination" aria-label="本層分頁"><label className="runtime-page-size">每頁筆數<select aria-label="本層每頁筆數" value={view.pagination.pageSize} disabled={busy||view.pageSizeFixed===true} onChange={e=>{if(!view.pageSizeFixed)page({...view.controls,page:1,pageSize:Number(e.target.value)});}}>{pageSizeOptions(view.pagination.pageSize).map(n=><option key={n} value={n}>{n}</option>)}</select></label><span>共 {view.pagination.totalRows.toLocaleString()} 筆</span><div className="runtime-page-buttons"><button className="secondary-button" type="button" disabled={busy||view.pagination.page<=1} onClick={()=>page({...view.controls,page:view.pagination.page-1})}>上一頁</button><span>第 {view.pagination.page} / {view.pagination.totalPages} 頁</span><button className="secondary-button" type="button" disabled={busy||view.pagination.page>=view.pagination.totalPages} onClick={()=>page({...view.controls,page:view.pagination.page+1})}>下一頁</button></div></nav>

@@ -4,9 +4,9 @@ const key=z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,39}$/);
 const field=z.string().regex(/^[\p{L}_][\p{L}\p{N}_ ]{0,127}$/u);
 export const hierarchyGraphSchema=z.object({version:z.literal(1),root:key,
  nodes:z.array(z.object({id:key,queryId:z.number().int().positive().safe(),layout:z.enum(["TABLE","CARDS","DETAIL","MASTER_DETAIL"]),
-  pageSize:z.number().int().min(1).max(100),orderBy:z.array(field).min(1).max(8)}).strict()).min(1).max(32),
+  masterWidth:z.number().int().min(25).max(60).optional(),pageSize:z.number().int().min(1).max(100),orderBy:z.array(field).min(1).max(8)}).strict()).min(1).max(32),
  edges:z.array(z.object({id:key,from:key,to:key,label:z.string().trim().min(1).max(80),trigger:z.enum(["ROW","COLUMN","MORE"]),
-  column:field.optional(),display:z.enum(["PAGE","PANEL","MODAL"]),
+  column:field.optional(),panelHeight:z.number().int().min(160).max(900).optional(),display:z.enum(["PAGE","PANEL","MODAL"]),
   bindings:z.array(z.object({field,parameter:z.string().regex(/^[A-Z][A-Z0-9_]{0,99}$/),type:z.enum(["STRING","NUMBER","BOOLEAN","DATE","DATETIME"])}).strict()).max(100)
  }).strict()).max(64)}).strict();
 export type HierarchyGraph=z.infer<typeof hierarchyGraphSchema>;

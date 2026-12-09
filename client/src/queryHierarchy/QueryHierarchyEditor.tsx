@@ -2,8 +2,8 @@ import {useEffect,useRef,useState} from "react";
 import {apiRequest} from "../api/client";
 import {useAuth} from "../auth/AuthContext";
 import "./hierarchy.css";
-type Node={id:string;queryId:number;layout:"TABLE"|"CARDS"|"DETAIL";pageSize:number;orderBy:string[]};
-type Edge={id:string;from:string;to:string;label:string;trigger:"ROW"|"COLUMN"|"MORE";column?:string;display:"PAGE"|"PANEL"|"MODAL";bindings:{field:string;parameter:string;type:string}[]};
+type Node={id:string;queryId:number;layout:"TABLE"|"CARDS"|"DETAIL"|"MASTER_DETAIL";masterWidth?:number;pageSize:number;orderBy:string[]};
+type Edge={id:string;from:string;to:string;label:string;trigger:"ROW"|"COLUMN"|"MORE";column?:string;panelHeight?:number;display:"PAGE"|"PANEL"|"MODAL";bindings:{field:string;parameter:string;type:string}[]};
 type Graph={version:1;root:string;nodes:Node[];edges:Edge[]};
 type Options={columns:{name:string;label:string;canBind:boolean}[];parameters:{name:string;dataType:string;controlType:string}[]};
 export function QueryHierarchyEditor({queryId}:{queryId:number}){
@@ -34,6 +34,7 @@ export function QueryHierarchyEditor({queryId}:{queryId:number}){
  async function save(){if(!graph||!revision)return;setBusy(true);setMessage("");try{
   const result=await apiRequest<{revision:string}>(base+"/configuration",{method:"PUT",body:JSON.stringify({graph,expectedRevision:revision})},accessToken);if(live.current!==identity)return;setRevision(result.revision);setMessage("多層設定與稽核已儲存；Runtime 每層仍會重新驗權。");
  }catch{if(live.current!==identity)return;setRevision(null);setMessage("未確認儲存成功。可能為 CAS／權限／政策／映射衝突，請重新選取 Query 載入；不會自動重送。");}finally{if(live.current===identity)setBusy(false);}}
+ const movePanel=(id:string,direction:number)=>{if(!graph)return;const edge=graph.edges.find(e=>e.id===id);if(!edge)return;const siblings=graph.edges.map((e,i)=>({e,i})).filter(x=>x.e.from===edge.from);const position=siblings.findIndex(x=>x.e.id===id),target=siblings[position+direction];if(!target)return;const edges=[...graph.edges],from=siblings[position]!.i;[edges[from],edges[target.i]]=[edges[target.i]!,edges[from]!];setGraph({...graph,edges});};
  const nameOf=(id:string)=>{const node=graph?.nodes.find(n=>n.id===id);return node?(queries.find(q=>q.id===node.queryId)?.name??`Query ${node.queryId}`):id;};
  return <section className="hierarchy-editor">
   <div className="hierarchy-heading section-title">
@@ -47,8 +48,9 @@ export function QueryHierarchyEditor({queryId}:{queryId:number}){
     <div className="hierarchy-config-grid">{graph.nodes.map(n=><fieldset className="hierarchy-config-card" key={n.id}>
      <legend>{n.id===graph.root?"主層":"子層"} · {nameOf(n.id)}</legend>
      <div className="hierarchy-fields hierarchy-node-fields">
-      <label>版型<select aria-label={`${n.id} 版型`} value={n.layout} onChange={e=>patchNode(n.id,{layout:e.target.value as Node['layout']})}><option value="TABLE">表格</option><option value="CARDS">行動卡片</option><option value="DETAIL">長文字明細</option></select></label>
+      <label>版型<select aria-label={`${n.id} 版型`} value={n.layout} onChange={e=>patchNode(n.id,{layout:e.target.value as Node['layout']})}><option value="TABLE">表格</option><option value="CARDS">行動卡片</option><option value="DETAIL">長文字明細</option><option value="MASTER_DETAIL">主從式連動</option></select></label>
       {n.layout==="DETAIL"&&<p className="hierarchy-wide field-hint">依已發布 Query 的顯示欄位與順序，逐筆完整呈現文字、原始換行與段落。建議每頁 1 筆病歷或報告。</p>}
+      {n.layout==="MASTER_DETAIL"&&<><p className="hierarchy-wide field-hint">點選左側一筆資料，同步顯示 1 至 4 組子查詢。子查詢須為末層；順序、名稱、大小與參數映射在下方設定。</p><label>左側清單寬度（%）<select aria-label={`${n.id} 左側清單寬度`} value={n.masterWidth??30} onChange={e=>patchNode(n.id,{masterWidth:Number(e.target.value)})}>{[25,30,35,40,45,50,55,60].map(v=><option key={v} value={v}>{v}%</option>)}</select></label></>}
       <label>每頁筆數<input aria-label={`${n.id} 每頁筆數`} type="number" min={1} max={100} value={n.pageSize} onChange={e=>patchNode(n.id,{pageSize:Number(e.target.value)})}/></label>
       <label className="hierarchy-wide">伺服器排序鍵<select aria-label={`${n.id} 排序鍵`} value={n.orderBy[0]??""} onChange={e=>patchNode(n.id,{orderBy:e.target.value?[e.target.value]:[]})}><option value="">請選擇穩定鍵</option>{options[n.queryId]?.columns.filter(c=>c.canBind).map(c=><option key={c.name} value={c.name}>{c.label}</option>)}</select><small className="field-hint">必須能唯一識別查詢結果中的每筆紀錄。</small></label>
      </div>
@@ -69,9 +71,10 @@ export function QueryHierarchyEditor({queryId}:{queryId:number}){
      <legend>{nameOf(edge.from)} → {nameOf(edge.to)}</legend>
      <div className="hierarchy-fields hierarchy-edge-fields">
       <label>操作名稱<input aria-label={`${edge.id} 操作名稱`} value={edge.label} onChange={e=>patchEdge(edge.id,{label:e.target.value})}/></label>
+      {n.layout==="MASTER_DETAIL"?<><label>區域高度（px）<select aria-label={`${edge.id} 區域高度`} value={edge.panelHeight??360} onChange={e=>patchEdge(edge.id,{panelHeight:Number(e.target.value)})}>{[160,240,360,480,600,720,900].map(v=><option key={v} value={v}>{v}</option>)}</select></label><div className="hierarchy-panel-order"><button type="button" className="secondary-button" onClick={()=>movePanel(edge.id,-1)} disabled={graph.edges.filter(e=>e.from===edge.from)[0]?.id===edge.id}>上移區域</button><button type="button" className="secondary-button" onClick={()=>movePanel(edge.id,1)} disabled={graph.edges.filter(e=>e.from===edge.from).at(-1)?.id===edge.id}>下移區域</button></div></>:<>
       <label>觸發方式<select aria-label={`${edge.id} 觸發`} value={edge.trigger} onChange={e=>{const trigger=e.target.value as Edge['trigger'];const {column,...rest}=edge;patchEdge(edge.id,trigger==="COLUMN"?{trigger,column:fields[0]?.name??""}:{...rest,trigger,column:undefined});}}><option value="ROW">整列</option><option value="COLUMN">指定欄位</option><option value="MORE">每列更多操作</option></select></label>
       {edge.trigger==="COLUMN"&&<label>觸發欄位<select value={edge.column??""} onChange={e=>patchEdge(edge.id,{column:e.target.value})}>{fields.map(f=><option key={f.name}>{f.name}</option>)}</select></label>}
-      <label>明細顯示<select aria-label={`${edge.id} 明細顯示`} value={edge.display} onChange={e=>patchEdge(edge.id,{display:e.target.value as Edge['display']})}><option value="PAGE">整頁</option><option value="PANEL">右側面板</option><option value="MODAL">彈出視窗</option></select></label>
+      <label>明細顯示<select aria-label={`${edge.id} 明細顯示`} value={edge.display} onChange={e=>patchEdge(edge.id,{display:e.target.value as Edge['display']})}><option value="PAGE">整頁</option><option value="PANEL">右側面板</option><option value="MODAL">彈出視窗</option></select></label></>}
      </div>
      {edge.bindings.length>0&&<div className="hierarchy-mapping">
       <h4>參數映射</h4>

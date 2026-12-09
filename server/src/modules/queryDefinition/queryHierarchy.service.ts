@@ -128,8 +128,8 @@ export function createQueryHierarchyService(deps=hierarchyServiceDependencies,mo
    await deps.finalizeDeliveryAudit(audit,{rowCount:result.rows.length,durationMs:deps.now()-started},final);await final();
    c.stack=stack;c.rows=refs;c.bytes=bytes;
    return {contextId:id,expiresAtUtc:new Date(c.expires).toISOString(),depth:stack.length,trail:stack.map(f=>f.node===node.id?state.c.query.name:checked.get(f.node)!.c.query.name),
-    controls:frame.controls,pageSizeFixed:c.pagePolicy.mode==="FIXED",query:{name:state.c.query.name,code:state.c.query.code},layout:node.layout,result,pagination:output.pagination,columns:state.columns.map(r=>({key:r.key,name:r.columnName,label:r.displayLabel,canFilter:r.canFilter,alignment:r.alignment})),rowRefs,
-    actions:c.graph.edges.filter(e=>e.from===node.id).map(e=>({id:e.id,label:e.label,trigger:e.trigger,display:e.display,columnKey:e.column?state.columns.find(r=>r.columnName===e.column)!.key:null})),disclosureId:output.disclosureId};
+    controls:frame.controls,pageSizeFixed:c.pagePolicy.mode==="FIXED",query:{name:state.c.query.name,code:state.c.query.code},layout:node.layout,masterWidth:node.masterWidth,result,pagination:output.pagination,columns:state.columns.map(r=>({key:r.key,name:r.columnName,label:r.displayLabel,canFilter:r.canFilter,alignment:r.alignment})),rowRefs,
+    actions:c.graph.edges.filter(e=>e.from===node.id).map(e=>({id:e.id,label:e.label,trigger:e.trigger,display:e.display,panelHeight:e.panelHeight,columnKey:e.column?state.columns.find(r=>r.columnName===e.column)!.key:null})),disclosureId:output.disclosureId};
   }catch(e){contexts.delete(id);if(audit)await deps.completeAuditFailure(audit,{errorCode:"HIERARCHY_DELIVERY_REJECTED"}).catch(()=>undefined);throw e;}
  }
  // This operation never mutates the parent's active stack or exposes child row
