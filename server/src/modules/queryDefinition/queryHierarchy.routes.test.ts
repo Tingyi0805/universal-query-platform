@@ -54,3 +54,15 @@ test("SQL/Audit error messages never expose underlying rows or diagnostic string
  const f=await setup(t);f.state.dbFail=true;const r=await f.call("1/hierarchy/contexts",{values:{}});
  assert.equal(r.status,503);const body=JSON.stringify(await r.json());assert(!body.includes("PRIVATE_SQL"));assert(!body.includes("王○"));assert.equal(f.state.successes,0);
 });
+
+test("master route accepts only an opaque row handle and returns independent authorized panels",async t=>{
+ const f=await setup(t);f.state.graph.nodes[0]!.layout="MASTER_DETAIL";
+ const r:any=await (await f.call("1/hierarchy/contexts",{values:{}})).json();
+ const path=`1/hierarchy/contexts/${r.contextId}/master`;
+ for(const extra of [{values:{KEY:99}},{queryId:2},{edge:"open"},{sql:"SYNTHETIC_PRIVATE_SQL"}]){
+  const response=await f.call(path,{rowRef:r.rowRefs[0],...extra});assert.equal(response.status,400);
+ }
+ const response=await f.call(path,{rowRef:r.rowRefs[0]});
+ assert.equal(response.status,200);assert.match(response.headers.get("cache-control")!,/no-store/);
+ const body:any=await response.json();assert.equal(body.panels.length,1);assert.equal(body.panels[0].id,"open");assert(!("rowRefs" in body.panels[0]));
+});

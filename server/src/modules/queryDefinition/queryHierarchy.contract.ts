@@ -3,7 +3,7 @@ import {QueryDeliveryError} from "./queryDelivery.js";
 const key=z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,39}$/);
 const field=z.string().regex(/^[\p{L}_][\p{L}\p{N}_ ]{0,127}$/u);
 export const hierarchyGraphSchema=z.object({version:z.literal(1),root:key,
- nodes:z.array(z.object({id:key,queryId:z.number().int().positive().safe(),layout:z.enum(["TABLE","CARDS","DETAIL"]),
+ nodes:z.array(z.object({id:key,queryId:z.number().int().positive().safe(),layout:z.enum(["TABLE","CARDS","DETAIL","MASTER_DETAIL"]),
   pageSize:z.number().int().min(1).max(100),orderBy:z.array(field).min(1).max(8)}).strict()).min(1).max(32),
  edges:z.array(z.object({id:key,from:key,to:key,label:z.string().trim().min(1).max(80),trigger:z.enum(["ROW","COLUMN","MORE"]),
   column:field.optional(),display:z.enum(["PAGE","PANEL","MODAL"]),
@@ -23,6 +23,14 @@ export function parseHierarchyGraph(value:unknown):HierarchyGraph{
  walk(g.root,[]);if(seen.size!==names.size)throw new QueryDeliveryError("HIERARCHY_GRAPH_UNREACHABLE",400);
  // At most one whole-row default; column and MORE actions remain explicit.
  for(const n of g.nodes)if(g.edges.filter(e=>e.from===n.id&&e.trigger==="ROW").length>1||new Set(g.edges.filter(e=>e.from===n.id&&e.trigger==="COLUMN").map(e=>e.column)).size!==g.edges.filter(e=>e.from===n.id&&e.trigger==="COLUMN").length)throw new QueryDeliveryError("HIERARCHY_GRAPH_INVALID",400);
+ // Master panels are bounded read-only leaf queries. Each child is independently
+ // authorized and receives its mapped parameters from the selected server row.
+ for(const n of g.nodes.filter(n=>n.layout==="MASTER_DETAIL")){
+  const edges=g.edges.filter(e=>e.from===n.id);
+  if(!edges.length||edges.length>4||new Set(edges.map(e=>e.to)).size!==edges.length||
+   edges.some(e=>g.edges.some(child=>child.from===e.to)||g.nodes.find(child=>child.id===e.to)?.layout==="MASTER_DETAIL"))
+   throw new QueryDeliveryError("HIERARCHY_MASTER_PANELS_INVALID",400);
+ }
  return g;
 }
 export const hierarchyPageSchema=z.object({page:z.number().int().min(1).max(1000000).default(1),pageSize:z.number().int().min(1).max(100).optional(),

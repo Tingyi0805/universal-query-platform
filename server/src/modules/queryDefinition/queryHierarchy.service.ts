@@ -132,7 +132,49 @@ export function createQueryHierarchyService(deps=hierarchyServiceDependencies,mo
     actions:c.graph.edges.filter(e=>e.from===node.id).map(e=>({id:e.id,label:e.label,trigger:e.trigger,display:e.display,columnKey:e.column?state.columns.find(r=>r.columnName===e.column)!.key:null})),disclosureId:output.disclosureId};
   }catch(e){contexts.delete(id);if(audit)await deps.completeAuditFailure(audit,{errorCode:"HIERARCHY_DELIVERY_REJECTED"}).catch(()=>undefined);throw e;}
  }
- return {validate,bindingEvidence,async options(queryId:number,identity:HierarchyIdentity){
+ // This operation never mutates the parent's active stack or exposes child row
+ // handles. Temporary server-owned contexts reuse the ordinary delivery and
+ // audit pipeline; no response is returned until every panel passes.
+ async function master(root:number,id:string,owner:string,identity:HierarchyIdentity,rowRef:string,meta:Meta){
+  sweep();const c=contexts.get(id);if(!c||c.root!==root||c.owner!==owner)throw new QueryDeliveryError("HIERARCHY_CONTEXT_NOT_FOUND",404);
+  const actor=await requireIdentity(identity);
+  if(c.busy)throw new QueryDeliveryError("HIERARCHY_CONTEXT_BUSY");c.busy=true;
+  const temporary:{id:string;context:Context}[]=[];
+  try{
+   await check(id,c,identity);
+   if(mode==="PIN")c.expires=deps.now()+contextLifetime(actor);
+   const parent=c.stack.at(-1),node=c.graph.nodes.find(n=>n.id===parent?.node),row=c.rows.get(rowRef);
+   if(!parent||node?.layout!=="MASTER_DETAIL"||!row)throw new QueryDeliveryError("HIERARCHY_ROW_REFERENCE_INVALID",403);
+   const edges=c.graph.edges.filter(e=>e.from===node.id);
+   if(!edges.length||edges.length>4)throw new QueryDeliveryError("HIERARCHY_MASTER_PANELS_INVALID",400);
+   if(contexts.size+edges.length>100)throw new QueryDeliveryError("HIERARCHY_CAPACITY",503);
+   const panels=[];
+   for(const edge of edges){
+    await check(id,c,identity);
+    const values:Record<string,unknown>=Object.create(null);
+    for(const b of edge.bindings){
+     const v=typedDrillValue(row[b.field],b.type);
+     if(typeof v==="number"&&!Number.isSafeInteger(v))throw new QueryDeliveryError("HIERARCHY_BINDING_PRECISION",400);
+     values[b.parameter]=v;
+    }
+    const childId=opaque(),child:Context={...c,stack:c.stack.map(f=>({...f})),rows:new Map(),evidence:new Map(c.evidence),bytes:0,busy:true};
+    if(contexts.size>=100)throw new QueryDeliveryError("HIERARCHY_CAPACITY",503);
+    contexts.set(childId,child);temporary.push({id:childId,context:child});
+    const view=await deliver(childId,child,[...child.stack,{node:edge.to,values,controls:hierarchyPageSchema.parse({})}],identity,meta,true);
+    panels.push({id:edge.id,label:edge.label,query:view.query,layout:view.layout,result:view.result,columns:view.columns,pagination:view.pagination});
+    if(Buffer.byteLength(JSON.stringify(panels))>2000000)throw new QueryDeliveryError("HIERARCHY_CAPACITY",503);
+   }
+   // A later panel failure, cancellation or authorization drift invalidates the
+   // whole selection, not only its failing panel. Never return partial data.
+   for(const item of temporary)await check(item.id,item.context,identity);
+   await check(id,c,identity);
+   return {contextId:id,expiresAtUtc:new Date(c.expires).toISOString(),rowRef,panels};
+  }catch(e){contexts.delete(id);throw e;}finally{
+   for(const item of temporary)contexts.delete(item.id);
+   c.busy=false;
+  }
+ }
+ return {validate,bindingEvidence,master,async options(queryId:number,identity:HierarchyIdentity){
   const c=await deps.delivery.open(queryId,"EXECUTE",()=>requireIdentity(identity));const columns=hierarchyVisibleColumns(c);
   const parameters=runtimeParameterDefinitions(c.dataset.sqlText,await deps.parameters(c.query.datasetId));await c.revalidate();
   return {columns:columns.map(r=>({name:r.columnName,label:r.displayLabel,canBind:r.canFilter})),parameters:parameters.map(p=>({name:p.name,dataType:p.dataType,controlType:p.controlType}))};

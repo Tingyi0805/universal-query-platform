@@ -201,3 +201,41 @@ test("DETAIL uses the same validated graph, authorized delivery and navigation a
  await assert.rejects(f.service.act(1,root.contextId,"a",f.identity,{kind:"PAGE",controls:hierarchyPageSchema.parse({})},f.meta));
  assert.equal(f.state.successes,2);
 });
+
+function masterFixture(){
+ const f=hierarchyFixture();const g=f.state.graph;
+ g.nodes[0]!.layout="MASTER_DETAIL";g.nodes[1]!.layout="DETAIL";
+ g.nodes.push({...g.nodes[1]!,id:"treatments",queryId:3,layout:"TABLE"});
+ g.edges.push({...g.edges[0]!,id:"treatments",to:"treatments",trigger:"MORE"});
+ return f;
+}
+test("master detail returns bounded sibling panels from the selected server row; no child handles or parameters",async()=>{
+ const f=masterFixture(),r:any=await f.service.create(1,"a",{},f.identity,f.meta);
+ const response=await f.service.master(1,r.contextId,"a",f.identity,r.rowRefs[0],f.meta);
+ assert.equal(response.contextId,r.contextId);
+ assert.deepEqual(response.panels.map(p=>[p.id,p.layout]),[["open","DETAIL"],["treatments","TABLE"]]);
+ assert.deepEqual(f.state.pages.filter(p=>p.queryId!==1).map(p=>[p.queryId,p.values.KEY]),[[2,11],[3,11]]);
+ assert.equal(f.state.successes,3);
+ assert(!JSON.stringify(response).includes('"rowRefs"'));assert(!JSON.stringify(response).includes('"bindings"'));
+ const next:any=await f.service.act(1,r.contextId,"a",f.identity,{kind:"PAGE",controls:hierarchyPageSchema.parse({page:2})},f.meta);
+ assert.equal(next.depth,1);assert.equal(next.layout,"MASTER_DETAIL");assert.equal(next.pagination.page,2);
+ await assert.rejects(f.service.master(1,r.contextId,"a",f.identity,r.rowRefs[0],f.meta),/ROW_REFERENCE_INVALID/);
+});
+test("master detail rejects non-leaf panels and graphs without panels",()=>{
+ const f=masterFixture();const g=structuredClone(f.state.graph);g.edges=[];
+ assert.throws(()=>parseHierarchyGraph(g));
+ const nested=structuredClone(f.state.graph);
+ nested.nodes.push({...nested.nodes[1]!,id:"leaf",queryId:4});
+ nested.edges.push({...nested.edges[0]!,id:"leaf",from:"detail",to:"leaf"});
+ assert.throws(()=>parseHierarchyGraph(nested),/HIERARCHY_MASTER_PANELS_INVALID/);
+});
+test("master selection never returns partial panes when sibling access is revoked or parent witness changes",async()=>{
+ for(const failure of ["denied","witness","foreign"]){
+  const f=masterFixture(),r:any=await f.service.create(1,"a",{},f.identity,f.meta);
+  if(failure==="denied")f.state.denied=3;
+  if(failure==="witness")f.state.rootWitness="4:"+"a".repeat(64);
+  await assert.rejects(f.service.master(1,r.contextId,failure==="foreign"?"b":"a",f.identity,r.rowRefs[0],f.meta));
+  if(failure==="denied")assert(!f.state.pages.some(p=>p.queryId===3));
+  if(failure!=="foreign")await assert.rejects(f.service.act(1,r.contextId,"a",f.identity,{kind:"PAGE",controls:hierarchyPageSchema.parse({})},f.meta),/CONTEXT_NOT_FOUND/);
+ }
+});
