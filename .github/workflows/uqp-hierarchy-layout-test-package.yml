@@ -1,0 +1,273 @@
+name: UQP hierarchy layout integrated test package
+on:
+  push:
+    branches: [feature/hierarchy-detail-master-detail-20261209]
+    paths:
+      - '.github/workflows/uqp-hierarchy-layout-test-package.yml'
+      - 'tools/operator/Update-UQP-Hierarchy-Test.ps1'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.1
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm install --global npm@12.2.1
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+  client:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.1
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+      - run: npm install --global npm@12.2.1
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm test
+      - run: npm run test:e2e
+  windows-test-zip:
+    needs: [server, client]
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Checkout immutable accepted application source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Setup Node 24 Windows x64
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.1
+          architecture: x64
+      - name: Pin npm to verified dependency toolchain
+        run: npm install --global npm@12.2.1
+      - name: Verify combined baseline and native ABI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $actual=(git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -or $actual -cne $env:GITHUB_SHA) { throw 'SOURCE_HEAD_MISMATCH' }
+          $changed=@(git diff --name-only 28ae0c002188e82a99a10ea9a998bbbd72640dcd HEAD)
+          if ($LASTEXITCODE -or @($changed | Where-Object { $_ -notin @('.github/workflows/uqp-hierarchy-layout-test-package.yml','tools/operator/Update-UQP-Hierarchy-Test.ps1') }).Count) { throw 'UNVALIDATED_SOURCE_CHANGE' }
+          $v = node -p 'process.platform+":"+process.arch+":"+process.version+":"+process.versions.modules'
+          if ($v -ne 'win32:x64:v24.22.1:137') { throw "NODE_ABI_MISMATCH:$v" }
+          if (!(Test-Path 'server/src/modules/dashboard') -or !(Test-Path 'server/src/modules/queryDefinition/queryHierarchy.routes.ts')) { throw 'COMBINED_SOURCE_REQUIRED' }
+      - name: Build accepted server source and verify native dependencies
+        working-directory: server
+        shell: pwsh
+        env:
+          npm_config_build_from_source: odbc
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npm ci
+          if ($LASTEXITCODE) { throw 'SERVER_NPM_CI_FAILED' }
+          npm audit --omit=dev --audit-level=low
+          if ($LASTEXITCODE) { throw 'SERVER_RUNTIME_AUDIT_FAILED' }
+          npm audit --audit-level=low
+          if ($LASTEXITCODE) { throw 'SERVER_FULL_AUDIT_FAILED' }
+          npm run typecheck
+          if ($LASTEXITCODE) { throw 'SERVER_TYPECHECK_FAILED' }
+          npm run build
+          if ($LASTEXITCODE) { throw 'SERVER_BUILD_FAILED' }
+          npm prune --omit=dev
+          if ($LASTEXITCODE) { throw 'SERVER_NPM_PRUNE_FAILED' }
+          node -e "for(const p of ['mssql','oracledb','odbc']){require(p);console.log(p+':NATIVE_LOAD_PASS')}"
+          if ($LASTEXITCODE) { throw 'NATIVE_LOAD_FAILED' }
+      - name: Build React client
+        working-directory: client
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npm ci
+          if ($LASTEXITCODE) { throw 'CLIENT_NPM_CI_FAILED' }
+          npm run typecheck
+          if ($LASTEXITCODE) { throw 'CLIENT_TYPECHECK_FAILED' }
+          npm run build
+          if ($LASTEXITCODE) { throw 'CLIENT_BUILD_FAILED' }
+      - name: Package accepted application binaries only (not deployable)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out=Join-Path $env:GITHUB_WORKSPACE 'hierarchy-test-package'
+          New-Item -ItemType Directory -Force "$out\payload\server","$out\payload\client" | Out-Null
+          Copy-Item 'server\dist' "$out\payload\server\dist" -Recurse
+          Copy-Item 'server\node_modules' "$out\payload\server\node_modules" -Recurse
+          Copy-Item 'server\package.json' "$out\payload\server\package.json"
+          Copy-Item 'client\dist' "$out\payload\client\dist" -Recurse
+          # requireDisplaySchema reads this exact catalog reference relative to dist/modules/dataset.
+          $reference='tools/sqlserver-acceptance/drafts/925/925_dataset_display_policy.sql'
+          $destination=Join-Path "$out\payload" $reference
+          New-Item -ItemType Directory -Force (Split-Path -Parent $destination) | Out-Null
+          Copy-Item -LiteralPath $reference -Destination $destination
+          if ((Get-FileHash -LiteralPath $reference).Hash -cne (Get-FileHash -LiteralPath $destination).Hash) { throw '925_RUNTIME_REFERENCE_MISMATCH' }
+          Copy-Item -LiteralPath 'tools/operator/Update-UQP-Hierarchy-Test.ps1' -Destination "$out/Update-UQP-Hierarchy-Test.ps1"
+          $errors=$null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$out/Update-UQP-Hierarchy-Test.ps1",[ref]$null,[ref]$errors)
+          if ($errors.Count) { throw "UPDATE_SCRIPT_SYNTAX_FAILED:$($errors[0])" }
+          $commit=(git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -or $commit -cnotmatch '^[a-f0-9]{40}$') { throw 'PACKAGE_COMMIT_INVALID' }
+          $html=Get-Content -LiteralPath "$out\payload\client\dist\index.html" -Raw
+          $assets=@([regex]::Matches($html,'(?:src|href)="/(assets/index-[A-Za-z0-9_-]+\.(?:js|css))"') | ForEach-Object { $_.Groups[1].Value })
+          if (@($assets | Where-Object { $_ -like '*.js' }).Count -ne 1 -or @($assets | Where-Object { $_ -like '*.css' }).Count -ne 1) { throw 'PACKAGE_INDEX_ASSET_INVALID' }
+          foreach ($asset in $assets) {
+            if (!(Test-Path -LiteralPath (Join-Path "$out\payload\client\dist" $asset) -PathType Leaf)) { throw "PACKAGE_INDEX_ASSET_MISSING:$asset" }
+          }
+          [ordered]@{commit=$commit;runId=$env:GITHUB_RUN_ID;buildWorkflowCommit=$env:GITHUB_SHA;releaseStatus='HIERARCHY_TEST_ONLY';sourceCommit='28ae0c002188e82a99a10ea9a998bbbd72640dcd';focusedCiRun='48236106343';assets=$assets} | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath "$out\BUILD-INFO.json" -Encoding utf8
+          Write-Host "UQP_LAYOUT_TEST_PACKAGE_COMMIT:$commit"
+          Write-Host "UQP_LAYOUT_TEST_PACKAGE_ASSETS:$($assets -join ',')"
+
+          @'
+          UQP DETAIL + MASTER_DETAIL -- TEST ONLY.
+          Source baseline: 28ae0c002188e82a99a10ea9a998bbbd72640dcd; focused CI 48236106343.
+          This one-layer ZIP is for an existing isolated UQP test installation at C:\UQP_Test, never C:\UQP.
+          No schema migration or database reset. Requires a separate initialized 58-migration test database with a name containing _Test (or ending _Test), isolated test credentials and test data. Never connect to the production database. Do not use production .env, secrets, or patient data.
+          Extract outside C:\UQP_Test. Verify with .\Update-UQP-Hierarchy-Test.ps1 -VerifyOnly.
+          Stop only test UQP, then run the updater with -ExpectedDatabase <test DB> -ExpectedPort <test port> -IConfirmThisIsTestOnly.
+          Existing test .env, port, DB and web.config are preserved. No automatic SQL or startup. The 925 SQL file is only a runtime reference, not an installer.
+          Do not stop or restart production IIS or UQP. Use isolated test access. Verify test DB and login before starting.
+          '@ | Set-Content "$out\README-START-HERE.txt" -Encoding utf8
+          foreach ($f in @('payload\server\dist\server.js','payload\server\node_modules','payload\server\package.json','payload\client\dist\index.html','payload/tools/sqlserver-acceptance/drafts/925/925_dataset_display_policy.sql','README-START-HERE.txt','BUILD-INFO.json')) {
+            if (!(Test-Path -LiteralPath (Join-Path $out $f))) { throw "PACKAGE_PATH_MISSING:$f" }
+          }
+          if (Test-Path -LiteralPath "$out\sql") { throw 'CANDIDATE_SQL_NOT_ALLOWED' }
+          # Node vendor modules may legitimately ship .zip/.env fixtures. Never
+          # package OUR server/client env, deployment web.config, or a second ZIP
+          # at the artifact root (the previous broad recursive filter was invalid).
+          $blocked = @(
+            "$out\payload\server\.env",
+            "$out\payload\server\.env.production",
+            "$out\payload\client\dist\.env",
+            "$out\payload\client\dist\web.config",
+            "$out\.env",
+            "$out\.env.production"
+          )
+          foreach ($bad in $blocked) {
+            if (Test-Path -LiteralPath $bad) { throw "PACKAGE_FORBIDDEN_CONFIGURATION:$bad" }
+          }
+          if (@(Get-ChildItem -LiteralPath $out -File -Filter '*.zip').Count -gt 0) {
+            throw 'PACKAGE_CONTAINS_SECOND_ZIP'
+          }
+          $list=@(Get-ChildItem -LiteralPath $out -Recurse -File -Force |
+            Sort-Object FullName | ForEach-Object {
+              [pscustomobject]@{Path=$_.FullName.Substring($out.Length+1).Replace('\','/');
+                SHA256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
+            })
+          $list | Export-Csv -LiteralPath "$out\SHA256SUMS.csv" -NoTypeInformation -Encoding utf8
+          & "$out/Update-UQP-Hierarchy-Test.ps1" -VerifyOnly
+          Write-Host "UQP_LAYOUT_TEST_PACKAGE_MANIFEST_CREATED:files=$($list.Count)"
+      - name: Upload one-layer Windows application candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: uqp-hierarchy-layout-test
+          path: hierarchy-test-package/
+          retention-days: 30
+          include-hidden-files: true
+          compression-level: 6
+          if-no-files-found: error
+      - name: Download artifact to verify actual ZIP contents
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # GitHub artifact listing can lag a successful upload by several seconds.
+          # Download the uploaded ZIP from the SAME run and retain full readback hashing.
+          $ErrorActionPreference = 'Stop'
+          $ok = $false
+          for ($attempt=1; $attempt -le 8; $attempt++) {
+            Remove-Item -LiteralPath 'artifact-readback' -Recurse -Force -ErrorAction SilentlyContinue
+            gh run download $env:GITHUB_RUN_ID --repo $env:GITHUB_REPOSITORY --name 'uqp-hierarchy-layout-test' --dir 'artifact-readback'
+            if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+            if ($attempt -lt 8) { Start-Sleep -Seconds 5 }
+          }
+          if (-not $ok) { throw 'ARTIFACT_READBACK_DOWNLOAD_FAILED' }
+      - name: Verify downloaded layout and all SHA256 file hashes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=(Resolve-Path 'artifact-readback').Path
+          $m=Join-Path $root 'SHA256SUMS.csv'
+          if (!(Test-Path -LiteralPath $m)) { throw 'ARTIFACT_MANIFEST_MISSING' }
+          $list=@(Import-Csv -LiteralPath $m)
+          $files=@(Get-ChildItem -LiteralPath $root -Recurse -File -Force | Where-Object { $_.FullName -ne $m })
+          if ($list.Count -lt 100 -or $files.Count -ne $list.Count) { throw 'ARTIFACT_FILE_COUNT_MISMATCH' }
+          $paths=[System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+          foreach ($entry in $list) {
+            $rel=[string]$entry.Path
+            if (-not $paths.Add($rel)) { throw "ARTIFACT_DUPLICATE_PATH:$rel" }
+            if ($rel.StartsWith('/') -or $rel.StartsWith('\') -or $rel -match '(^|[\/])\.\.([\/]|$)' -or $rel -match '^[A-Za-z]:') {
+              throw 'ARTIFACT_UNSAFE_PATH'
+            }
+            $p=Join-Path $root ($rel -replace '/', '\')
+            if (!(Test-Path -LiteralPath $p -PathType Leaf)) { throw "ARTIFACT_FILE_MISSING:$rel" }
+            $got=(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($got -ne ([string]$entry.SHA256).ToLowerInvariant()) { throw "ARTIFACT_SHA256_MISMATCH:$rel" }
+          }
+          foreach ($rel in @('payload\server\dist\server.js','payload\client\dist\index.html','payload/tools/sqlserver-acceptance/drafts/925/925_dataset_display_policy.sql','README-START-HERE.txt','BUILD-INFO.json')) {
+            if (!(Test-Path -LiteralPath (Join-Path $root $rel))) { throw "ARTIFACT_REQUIRED_PATH_MISSING:$rel" }
+          }
+          if (Test-Path -LiteralPath (Join-Path $root 'sql')) { throw 'ARTIFACT_SQL_NOT_ALLOWED' }
+          if (Test-Path -LiteralPath (Join-Path $root 'Update-UQP-PR99-PR100-Test-v2.ps1')) { throw 'ARTIFACT_TEST_UPDATER_NOT_ALLOWED' }
+          if (@(Get-ChildItem -LiteralPath $root -File -Filter '*.zip').Count -gt 0) {
+            throw 'ARTIFACT_SECOND_UPDATE_ZIP_FOUND'
+          }
+          $build=Get-Content -LiteralPath (Join-Path $root 'BUILD-INFO.json') -Raw | ConvertFrom-Json
+          $expected=(git rev-parse HEAD).Trim()
+          if ($build.commit -cne $expected -or $build.runId -cne $env:GITHUB_RUN_ID -or $build.buildWorkflowCommit -cne $env:GITHUB_SHA -or $build.releaseStatus -cne 'HIERARCHY_TEST_ONLY' -or $build.sourceCommit -cne '28ae0c002188e82a99a10ea9a998bbbd72640dcd' -or $build.focusedCiRun -cne '48236106343') { throw 'ARTIFACT_BUILD_ID_MISMATCH' }
+          $index=Get-Content -LiteralPath (Join-Path $root 'payload\client\dist\index.html') -Raw
+          $assets=@([regex]::Matches($index,'(?:src|href)="/(assets/index-[A-Za-z0-9_-]+\.(?:js|css))"') | ForEach-Object { $_.Groups[1].Value })
+          if (@($assets | Where-Object { $_ -like '*.js' }).Count -ne 1 -or @($assets | Where-Object { $_ -like '*.css' }).Count -ne 1 -or ($assets -join ',') -cne (@($build.assets) -join ',')) { throw 'ARTIFACT_BUILD_ASSETS_MISMATCH' }
+          foreach ($asset in $assets) { if (-not $paths.Contains("payload/client/dist/$asset")) { throw "ARTIFACT_BUILD_ASSET_MISSING:$asset" } }
+          $reference='tools/sqlserver-acceptance/drafts/925/925_dataset_display_policy.sql'
+          if ((Get-FileHash -LiteralPath $reference).Hash -cne (Get-FileHash -LiteralPath (Join-Path $root "payload/$reference")).Hash) { throw '925_RUNTIME_REFERENCE_READBACK_MISMATCH' }
+          Write-Host "UQP_LAYOUT_TEST_925_RUNTIME_REFERENCE_PASS"
+          Write-Host "UQP_LAYOUT_TEST_APPLICATION_ARTIFACT_READBACK_PASS:files=$($list.Count)"
+
+      - name: Verify actual updater in downloaded ZIP
+        shell: pwsh
+        run: |
+          & './artifact-readback/Update-UQP-Hierarchy-Test.ps1' -VerifyOnly
+      - name: Exercise actual binary replacement on disposable Windows runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          if (Test-Path C:\UQP_Test) { throw 'CI_FIXTURE_ALREADY_EXISTS' }
+          New-Item -ItemType Directory -Force C:\UQP_Test\server\dist,C:\UQP_Test\server\node_modules,C:\UQP_Test\client\dist | Out-Null
+          'old-server' | Set-Content C:\UQP_Test\server\dist\server.js
+          'old-package' | Set-Content C:\UQP_Test\server\package.json
+          'old-client' | Set-Content C:\UQP_Test\client\dist\index.html
+          'old-dependency' | Set-Content C:\UQP_Test\server\node_modules\ci.txt
+          'ci-web-config' | Set-Content C:\UQP_Test\client\dist\web.config
+          @('PORT=3200','PLATFORM_DB_DATABASE=UQP_Test_CI') | Set-Content C:\UQP_Test\server\.env
+          $envHash=(Get-FileHash C:\UQP_Test\server\.env).Hash
+          $webHash=(Get-FileHash C:\UQP_Test\client\dist\web.config).Hash
+          & './artifact-readback/Update-UQP-Hierarchy-Test.ps1' -ExpectedDatabase UQP_Test_CI -ExpectedPort 3200 -IConfirmThisIsTestOnly
+          if ((Get-FileHash C:\UQP_Test\server\.env).Hash -cne $envHash -or (Get-FileHash C:\UQP_Test\client\dist\web.config).Hash -cne $webHash) { throw 'CI_CONFIG_CHANGED' }
+          if (!(Test-Path 'C:\UQP_Test\tools\sqlserver-acceptance\drafts\925\925_dataset_display_policy.sql')) { throw 'CI_RUNTIME_REFERENCE_MISSING' }
+          if (@(Get-ChildItem C:\UQP_Test_Backup -Directory -Filter 'Layout-test-before-*').Count -ne 1) { throw 'CI_BACKUP_MISSING' }
+          Write-Host 'UQP_LAYOUT_TEST_WINDOWS_REPLACEMENT_PASS'
