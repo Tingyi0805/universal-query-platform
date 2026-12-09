@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from "react";
 import {apiRequest} from "../api/client";
 import {useAuth} from "../auth/AuthContext";
 import "./hierarchy.css";
-type Node={id:string;queryId:number;layout:"TABLE"|"CARDS";pageSize:number;orderBy:string[]};
+type Node={id:string;queryId:number;layout:"TABLE"|"CARDS"|"DETAIL";pageSize:number;orderBy:string[]};
 type Edge={id:string;from:string;to:string;label:string;trigger:"ROW"|"COLUMN"|"MORE";column?:string;display:"PAGE"|"PANEL"|"MODAL";bindings:{field:string;parameter:string;type:string}[]};
 type Graph={version:1;root:string;nodes:Node[];edges:Edge[]};
 type Options={columns:{name:string;label:string;canBind:boolean}[];parameters:{name:string;dataType:string;controlType:string}[]};
@@ -47,7 +47,8 @@ export function QueryHierarchyEditor({queryId}:{queryId:number}){
     <div className="hierarchy-config-grid">{graph.nodes.map(n=><fieldset className="hierarchy-config-card" key={n.id}>
      <legend>{n.id===graph.root?"主層":"子層"} · {nameOf(n.id)}</legend>
      <div className="hierarchy-fields hierarchy-node-fields">
-      <label>版型<select aria-label={`${n.id} 版型`} value={n.layout} onChange={e=>patchNode(n.id,{layout:e.target.value as Node['layout']})}><option value="TABLE">表格</option><option value="CARDS">行動卡片</option></select></label>
+      <label>版型<select aria-label={`${n.id} 版型`} value={n.layout} onChange={e=>patchNode(n.id,{layout:e.target.value as Node['layout']})}><option value="TABLE">表格</option><option value="CARDS">行動卡片</option><option value="DETAIL">長文字明細</option></select></label>
+      {n.layout==="DETAIL"&&<p className="hierarchy-wide field-hint">依已發布 Query 的顯示欄位與順序，逐筆完整呈現文字、原始換行與段落。建議每頁 1 筆病歷或報告。</p>}
       <label>每頁筆數<input aria-label={`${n.id} 每頁筆數`} type="number" min={1} max={100} value={n.pageSize} onChange={e=>patchNode(n.id,{pageSize:Number(e.target.value)})}/></label>
       <label className="hierarchy-wide">伺服器排序鍵<select aria-label={`${n.id} 排序鍵`} value={n.orderBy[0]??""} onChange={e=>patchNode(n.id,{orderBy:e.target.value?[e.target.value]:[]})}><option value="">請選擇穩定鍵</option>{options[n.queryId]?.columns.filter(c=>c.canBind).map(c=><option key={c.name} value={c.name}>{c.label}</option>)}</select><small className="field-hint">必須能唯一識別查詢結果中的每筆紀錄。</small></label>
      </div>

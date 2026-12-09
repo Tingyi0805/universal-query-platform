@@ -187,3 +187,17 @@ test("refresh renews current layer witness, but refuses a changed parent source 
  await assert.rejects(f.pinService.act(1,root.contextId,"owner",f.identity,{kind:"REFRESH"},f.meta),/HIERARCHY_SOURCE_PAGE_CHANGED/);
  assert.equal(f.state.pages.filter(p=>p.queryId===2).length,before);
 });
+
+test("DETAIL uses the same validated graph, authorized delivery and navigation as existing layouts",async()=>{
+ const f=hierarchyFixture();
+ f.state.graph.nodes[1]!.layout="DETAIL";
+ assert.equal(parseHierarchyGraph(f.state.graph).nodes[1]!.layout,"DETAIL");
+ const root:any=await f.service.create(1,"a",{},f.identity,f.meta);
+ const detail:any=await f.service.act(1,root.contextId,"a",f.identity,{kind:"NAVIGATE",edge:"open",rowRef:root.rowRefs[0]},f.meta);
+ assert.equal(detail.layout,"DETAIL");
+ assert.equal(detail.result.rows[0].NAME,"王○");
+ assert.equal(f.state.pages[1]!.values.KEY,11);
+ f.state.denied=2;
+ await assert.rejects(f.service.act(1,root.contextId,"a",f.identity,{kind:"PAGE",controls:hierarchyPageSchema.parse({})},f.meta));
+ assert.equal(f.state.successes,2);
+});

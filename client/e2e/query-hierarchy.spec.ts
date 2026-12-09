@@ -1,12 +1,13 @@
 import {test,expect,type Page} from "@playwright/test";
 // Actual QueryRuntime/Publisher UI with synthetic HTTP fixtures. No database or production PIN claim.
 const context="A".repeat(43),row="B".repeat(43);
-async function setup(page:Page,trigger="ROW",display="PAGE"){
+const detailText="合成病歷第一行\n\n第二段：<script>不執行</script>\n"+ "長文字測試".repeat(180);
+async function setup(page:Page,trigger="ROW",display="PAGE",detail=false){
  const state={byDepth:{1:{page:1,search:null,sort:null},2:{page:1,search:null,sort:null}} as Record<number,{page:number;search:any;sort:any}>,depth:1,page:1,revision:"1".repeat(16),deny:false,missing:false,hold:false,release:(()=>{}) as ()=>void,
   calls:[] as {path:string;body:any;authorization:string|undefined}[],configWrites:[] as any[],portalWrites:[] as any[],portalVisibility:{1:true,2:true} as Record<number,boolean>};
  await page.addInitScript(()=>sessionStorage.setItem("uqp.auth",JSON.stringify({accessToken:"synthetic-A",user:{id:8,username:"A",displayName:"合成管理員",permissions:["VIEW_QUERY","EXECUTE_QUERY","DESIGN_QUERY","PUBLISH_QUERY","MANAGE_USERS"]}})));
- const view=()=>({contextId:context,expiresAtUtc:new Date(Date.now()+120000).toISOString(),depth:state.depth,trail:state.depth===1?["合成主層"]:["合成主層","合成明細"],query:{name:state.depth===1?"合成主層":"合成明細"},layout:state.depth===1?"TABLE":"CARDS",
-  controls:state.byDepth[state.depth],result:{columns:[{name:"ID"},{name:"NAME"}],rows:[{ID:11,NAME:state.depth===1?`主層頁${state.page}`:"合成遮蔽○"}]},
+ const view=()=>({contextId:context,expiresAtUtc:new Date(Date.now()+120000).toISOString(),depth:state.depth,trail:state.depth===1?["合成主層"]:["合成主層","合成明細"],query:{name:state.depth===1?"合成主層":"合成明細"},layout:state.depth===1?"TABLE":detail?"DETAIL":"CARDS",
+  controls:state.byDepth[state.depth],result:{columns:[{name:"ID"},{name:"NAME"}],rows:[{ID:11,NAME:state.depth===1?`主層頁${state.page}`:detail?detailText:"合成遮蔽○"}]},
   pagination:{page:state.page,pageSize:1,totalRows:3,totalPages:3,capped:false},columns:[{key:"c0",name:"ID",label:"識別",canFilter:true,alignment:"LEFT"},{key:"c1",name:"NAME",label:"姓名",canFilter:false,alignment:"LEFT"}],rowRefs:[row],
   actions:state.depth===1?[{id:"open",label:"看明細",trigger,display,columnKey:trigger==="COLUMN"?"c0":null}]:[]});
  const options=(id:number)=>({columns:[{name:"ID",label:"識別",canBind:true},{name:"NAME",label:"姓名",canBind:false}],parameters:id===1?[]:[{name:"KEY",dataType:"NUMBER",controlType:"NUMBER"}]});
@@ -156,4 +157,18 @@ test("manager hides child from all portal sections without unpublishing or losin
  await expect(page.getByRole("checkbox",{name:"顯示於資料查詢首頁"})).toBeChecked();
  expect(s.portalWrites.at(-1)).toEqual({showInPortal:true,expected:false});
  await page.goto("/queries");await expect(page.locator(".query-icon-card").filter({hasText:"合成子層"}).first()).toBeVisible();
+});
+
+test("DETAIL displays authorized text as plain text, preserves paragraphs and identity clearing",async({page})=>{
+ await page.setViewportSize({width:390,height:844});
+ await setup(page,"ROW","PAGE",true);await open(page);
+ await page.getByRole("cell",{name:"主層頁1",exact:true}).click();
+ const detail=page.locator(".hierarchy-detail"),note=detail.locator("dd").last();
+ await expect(detail).toBeVisible();await expect(note).toHaveCSS("white-space","pre-wrap");
+ expect(await note.textContent()).toBe(detailText);
+ await expect(note.locator("script")).toHaveCount(0);
+ const width=await detail.evaluate(el=>({scroll:el.scrollWidth,client:el.clientWidth}));expect(width.scroll).toBeLessThanOrEqual(width.client+1);
+ await page.evaluate(()=>window.dispatchEvent(new Event("uqp-interactive-clear")));
+ await expect(detail).toHaveCount(0);
+ await expect(page.getByText("合成病歷第一行",{exact:false})).toHaveCount(0);
 });

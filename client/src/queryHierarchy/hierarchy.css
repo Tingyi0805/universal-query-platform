@@ -282,3 +282,17 @@
 @media (max-width: 640px) {
   :is(.workstation-query-toolbar,.hierarchy-toolbar) .query-refresh-control { flex-basis: 100%; }
 }
+
+/* DETAIL renders only authorized result columns, as text. Reuse cards' actions
+   and shared font and identity lifecycle. */
+.hierarchy-detail { grid-template-columns: minmax(0, 1fr); }
+.hierarchy-detail article { padding: clamp(12px, 2vw, 24px); background: #fff; }
+.hierarchy-detail dl { gap: 0; }
+.hierarchy-detail dl > div { padding: 12px 0; border-bottom: 1px solid #e1e7ef; }
+.hierarchy-detail dl > div:last-child { border-bottom: 0; }
+.hierarchy-detail dt { color: #475569; }
+.hierarchy-detail dd, .hierarchy-detail .hierarchy-cell-link {
+  white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal;
+  max-width: 100%; min-width: 0; text-align: start; line-height: 1.65;
+}
+.hierarchy-detail .hierarchy-cell-link { display: inline-block; }
