@@ -54,21 +54,21 @@ Computed 欄位的實際 nullability 仍需 Catalog 確認。
 | 類別 | 數量 |
 |---|---:|
 | SCHEMA | 1 |
-| TABLE | 55 |
-| COLUMN | 543 |
-| CONSTRAINT | 415 |
+| TABLE | 58 |
+| COLUMN | 562 |
+| CONSTRAINT | 439 |
 | INDEX | 44 |
 | TRIGGER | 1 |
 | SEQUENCE | 1 |
 
 | 使用狀態 | 數量（以上物件合計） |
 |---|---:|
-| ACTIVE | 865 |
+| ACTIVE | 911 |
 | LEGACY_REQUIRED | 32 |
 | MIGRATION_ONLY | 0 |
 | UNUSED_CONFIRMED | 0 |
 | UNKNOWN | 163 |
-| TOTAL | 1060 |
+| TOTAL | 1106 |
 
 ## 2026-11-10 CHART target read-only SSMS evidence source
 
@@ -1356,6 +1356,7 @@ Trigger：`uqp.TR_DashboardDevice_Lifecycle`（ACTIVE），來源 926；禁止�
 | IsArchived | BIT | NOT NULL | ACTIVE | `IsArchived BIT NOT NULL CONSTRAINT DF_QueryDefinition_Archived DEFAULT (0)` · [database/migrations/012_query_archive.sql](../database/migrations/012_query_archive.sql) |
 | ArchivedAtUtc | DATETIME2(0) | NULL | UNKNOWN | `ArchivedAtUtc DATETIME2(0) NULL` · [database/migrations/012_query_archive.sql](../database/migrations/012_query_archive.sql) |
 | ArchivedByUserId | BIGINT | NULL | ACTIVE | `ArchivedByUserId BIGINT NULL` · [database/migrations/012_query_archive.sql](../database/migrations/012_query_archive.sql) |
+| ShowInPortal | BIT | NOT NULL | ACTIVE | `ShowInPortal BIT NOT NULL CONSTRAINT DF_QueryDefinition_ShowInPortal DEFAULT (1) WITH VALUES` · [database/first-production/930_query_portal_visibility.sql](../database/first-production/930_query_portal_visibility.sql) |
 
 | Constraint | 類型 | 狀態 | 宣告／來源 |
 |---|---|---|---|
@@ -1373,6 +1374,7 @@ Trigger：`uqp.TR_DashboardDevice_Lifecycle`（ACTIVE），來源 926；禁止�
 | FK_QueryDefinition_Category | FOREIGN KEY | ACTIVE | `CONSTRAINT FK_QueryDefinition_Category FOREIGN KEY (CategoryId) REFERENCES uqp.QueryCategory(Id)` · [database/migrations/011_query_category.sql](../database/migrations/011_query_category.sql) |
 | DF_QueryDefinition_Archived | DEFAULT | ACTIVE | `IsArchived BIT NOT NULL CONSTRAINT DF_QueryDefinition_Archived DEFAULT (0)` · [database/migrations/012_query_archive.sql](../database/migrations/012_query_archive.sql) |
 | FK_QueryDefinition_ArchivedBy | FOREIGN KEY | ACTIVE | `CONSTRAINT FK_QueryDefinition_ArchivedBy FOREIGN KEY (ArchivedByUserId) REFERENCES uqp.AppUser(Id) ON DELETE SET NULL` · [database/migrations/012_query_archive.sql](../database/migrations/012_query_archive.sql) |
+| DF_QueryDefinition_ShowInPortal | DEFAULT | ACTIVE | `CONSTRAINT DF_QueryDefinition_ShowInPortal DEFAULT (1) WITH VALUES` · [database/first-production/930_query_portal_visibility.sql](../database/first-production/930_query_portal_visibility.sql) |
 
 | Index | 狀態 | 鍵／INCLUDE／filter／來源 |
 |---|---|---|
@@ -1411,6 +1413,33 @@ Trigger：`uqp.TR_DashboardDevice_Lifecycle`（ACTIVE），來源 926；禁止�
 |---|---|---|
 | IX_QueryDefinitionVersion_Query_Created | UNKNOWN | `CREATE INDEX IX_QueryDefinitionVersion_Query_Created ON uqp.QueryDefinitionVersion(QueryDefinitionId, CreatedAtUtc DESC);` · [database/migrations/014_version_history.sql](../database/migrations/014_version_history.sql) |
 | IX_QueryDefinitionVersion_Retention | UNKNOWN | `CREATE INDEX IX_QueryDefinitionVersion_Retention ON uqp.QueryDefinitionVersion(QueryDefinitionId, VersionNo DESC, IsPinned, IsPublishedSnapshot, CreatedAtUtc);` · [database/migrations/015_version_retention.sql](../database/migrations/015_version_retention.sql) |
+
+
+### uqp.QueryHierarchyConfiguration
+
+表級狀態：**ACTIVE**；建立來源：[database/first-production/929_query_hierarchy.sql](../database/first-production/929_query_hierarchy.sql)。
+
+程式／SQL Repository 引用：`server/src/modules/queryDefinition/queryHierarchy.repository.ts`。來源宣告清冊，非正式 Catalog 實測。
+
+| 欄位 | 型別 | NULL | 狀態 | 完整宣告／來源 |
+|---|---|---|---|---|
+| RootQueryId | BIGINT | NOT NULL | ACTIVE | `RootQueryId BIGINT NOT NULL CONSTRAINT PK_QueryHierarchyConfiguration PRIMARY KEY` · [database/first-production/929_query_hierarchy.sql](../database/first-production/929_query_hierarchy.sql) |
+| GraphJson | NVARCHAR(MAX) | NOT NULL | ACTIVE | `GraphJson NVARCHAR(MAX) NOT NULL` · [database/first-production/929_query_hierarchy.sql](../database/first-production/929_query_hierarchy.sql) |
+| BindingJson | NVARCHAR(MAX) | NOT NULL | ACTIVE | `BindingJson NVARCHAR(MAX) NOT NULL` · [database/first-production/929_query_hierarchy.sql](../database/first-production/929_query_hierarchy.sql) |
+| UpdatedByUserId | BIGINT | NOT NULL | ACTIVE | `UpdatedByUserId BIGINT NOT NULL` · [database/first-production/929_query_hierarchy.sql](../database/first-production/929_query_hierarchy.sql) |
+| UpdatedAtUtc | DATETIME2(3) | NOT NULL | ACTIVE | `UpdatedAtUtc DATETIME2(3) NOT NULL CONSTRAINT DF_QueryHierarchy_Updated DEFAULT SYSUTCDATETIME()` · [database/first-production/929_query_hierarchy.sql](../database/first-production/929_query_hierarchy.sql) |
+| AuditLogId | BIGINT | NOT NULL | ACTIVE | `AuditLogId BIGINT NOT NULL` · [database/first-production/929_query_hierarchy.sql](../database/first-production/929_query_hierarchy.sql) |
+| ConfigRowVersion | ROWVERSION | NOT NULL | ACTIVE | `ConfigRowVersion ROWVERSION NOT NULL` · [database/first-production/929_query_hierarchy.sql](../database/first-production/929_query_hierarchy.sql) |
+
+| Constraint | 類型 | 狀態 | 宣告／來源 |
+|---|---|---|---|
+| PK_QueryHierarchyConfiguration | PRIMARY KEY | ACTIVE | `RootQueryId BIGINT NOT NULL CONSTRAINT PK_QueryHierarchyConfiguration PRIMARY KEY` · [database/first-production/929_query_hierarchy.sql](../database/first-production/929_query_hierarchy.sql) |
+| DF_QueryHierarchy_Updated | DEFAULT | ACTIVE | `CONSTRAINT DF_QueryHierarchy_Updated DEFAULT SYSUTCDATETIME()` · [database/first-production/929_query_hierarchy.sql](../database/first-production/929_query_hierarchy.sql) |
+| FK_QueryHierarchy_Query | FOREIGN KEY | ACTIVE | `FOREIGN KEY(RootQueryId) REFERENCES uqp.QueryDefinition(Id) ON DELETE NO ACTION` · [database/first-production/929_query_hierarchy.sql](../database/first-production/929_query_hierarchy.sql) |
+| FK_QueryHierarchy_Actor | FOREIGN KEY | ACTIVE | `FOREIGN KEY(UpdatedByUserId) REFERENCES uqp.AppUser(Id) ON DELETE NO ACTION` · [database/first-production/929_query_hierarchy.sql](../database/first-production/929_query_hierarchy.sql) |
+| CK_QueryHierarchy_Json | CHECK | ACTIVE | `CHECK(ISJSON(GraphJson)=1 AND DATALENGTH(GraphJson)<=65536)` · [database/first-production/929_query_hierarchy.sql](../database/first-production/929_query_hierarchy.sql) |
+| CK_QueryHierarchy_Bindings | CHECK | ACTIVE | `CHECK(ISJSON(BindingJson)=1 AND DATALENGTH(BindingJson)<=16384)` · [database/first-production/929_query_hierarchy.sql](../database/first-production/929_query_hierarchy.sql) |
+| CK_QueryHierarchy_Ids | CHECK | ACTIVE | `CHECK(RootQueryId>0 AND UpdatedByUserId>0 AND AuditLogId>0)` · [database/first-production/929_query_hierarchy.sql](../database/first-production/929_query_hierarchy.sql) |
 
 ### uqp.QuickPinPolicy
 
@@ -1719,6 +1748,29 @@ Trigger：`uqp.TR_DashboardDevice_Lifecycle`（ACTIVE），來源 926；禁止�
 
 明確 CREATE INDEX：無；PK/UQ 的隱含索引見上表。
 
+
+### uqp.UserPinQueryDefault
+
+表級狀態：**ACTIVE**；建立來源：[database/first-production/931_pin_query_defaults.sql](../database/first-production/931_pin_query_defaults.sql)。
+
+程式／SQL Repository 引用：PIN 個人預設查詢／執行模式（931–932）。來源宣告清冊，非正式 Catalog 實測。
+
+| 欄位 | 型別 | NULL | 狀態 | 完整宣告／來源 |
+|---|---|---|---|---|
+| UserId | BIGINT | NOT NULL | ACTIVE | `UserId BIGINT NOT NULL PRIMARY KEY` · [database/first-production/931_pin_query_defaults.sql](../database/first-production/931_pin_query_defaults.sql) |
+| QueryDefinitionId | BIGINT | NOT NULL | ACTIVE | `QueryDefinitionId BIGINT NOT NULL` · [database/first-production/931_pin_query_defaults.sql](../database/first-production/931_pin_query_defaults.sql) |
+| UpdatedAtUtc | DATETIME2(3) | NOT NULL | ACTIVE | `UpdatedAtUtc DATETIME2(3) NOT NULL DEFAULT SYSUTCDATETIME()` · [database/first-production/931_pin_query_defaults.sql](../database/first-production/931_pin_query_defaults.sql) |
+| ExecutionMode | NVARCHAR(16) | NOT NULL | ACTIVE | `ExecutionMode NVARCHAR(16) NOT NULL CONSTRAINT DF_UserPinQueryDefault_ExecutionMode DEFAULT N'MANUAL' WITH VALUES` · [database/first-production/932_pin_query_execution.sql](../database/first-production/932_pin_query_execution.sql) |
+
+| Constraint | 類型 | 狀態 | 宣告／來源 |
+|---|---|---|---|
+| (unnamed PK: UserId) | PRIMARY KEY | ACTIVE | `UserId BIGINT NOT NULL PRIMARY KEY` · [database/first-production/931_pin_query_defaults.sql](../database/first-production/931_pin_query_defaults.sql) |
+| (unnamed DEFAULT: UpdatedAtUtc) | DEFAULT | ACTIVE | `UpdatedAtUtc DATETIME2(3) NOT NULL DEFAULT SYSUTCDATETIME()` · [database/first-production/931_pin_query_defaults.sql](../database/first-production/931_pin_query_defaults.sql) |
+| FK_UserPinQueryDefault_User | FOREIGN KEY | ACTIVE | `FOREIGN KEY(UserId) REFERENCES uqp.AppUser(Id) ON DELETE CASCADE` · [database/first-production/931_pin_query_defaults.sql](../database/first-production/931_pin_query_defaults.sql) |
+| FK_UserPinQueryDefault_Query | FOREIGN KEY | ACTIVE | `FOREIGN KEY(QueryDefinitionId) REFERENCES uqp.QueryDefinition(Id) ON DELETE CASCADE` · [database/first-production/931_pin_query_defaults.sql](../database/first-production/931_pin_query_defaults.sql) |
+| DF_UserPinQueryDefault_ExecutionMode | DEFAULT | ACTIVE | `DEFAULT N'MANUAL' WITH VALUES` · [database/first-production/932_pin_query_execution.sql](../database/first-production/932_pin_query_execution.sql) |
+| CK_UserPinQueryDefault_ExecutionMode | CHECK | ACTIVE | `CHECK (ExecutionMode IN (N'MANUAL',N'EXECUTE',N'HIERARCHY'))` · [database/first-production/932_pin_query_execution.sql](../database/first-production/932_pin_query_execution.sql) |
+
 ### uqp.UserQueryAccess
 
 表級狀態：**ACTIVE**；建立來源：[database/migrations/005_query_definition_and_access.sql](../database/migrations/005_query_definition_and_access.sql)。
@@ -1858,6 +1910,36 @@ Trigger：`uqp.TR_DashboardDevice_Lifecycle`（ACTIVE），來源 926；禁止�
 
 明確 CREATE INDEX：無；PK/UQ 的隱含索引見上表。
 
+
+### uqp.WorkstationPinQueryDefault
+
+表級狀態：**ACTIVE**；建立來源：[database/first-production/931_pin_query_defaults.sql](../database/first-production/931_pin_query_defaults.sql)。
+
+程式／SQL Repository 引用：PIN 裝置預設查詢／執行模式／字體（931–933）。來源宣告清冊，非正式 Catalog 實測。
+
+| 欄位 | 型別 | NULL | 狀態 | 完整宣告／來源 |
+|---|---|---|---|---|
+| WorkstationId | BIGINT | NOT NULL | ACTIVE | `WorkstationId BIGINT NOT NULL PRIMARY KEY` · [database/first-production/931_pin_query_defaults.sql](../database/first-production/931_pin_query_defaults.sql) |
+| QueryDefinitionId | BIGINT | NULL | ACTIVE | `QueryDefinitionId BIGINT NULL` · [database/first-production/931_pin_query_defaults.sql](../database/first-production/931_pin_query_defaults.sql) |
+| PreferenceMode | NVARCHAR(20) | NOT NULL | ACTIVE | `PreferenceMode NVARCHAR(20) NOT NULL` · [database/first-production/931_pin_query_defaults.sql](../database/first-production/931_pin_query_defaults.sql) |
+| Revision | INT | NOT NULL | ACTIVE | `Revision INT NOT NULL` · [database/first-production/931_pin_query_defaults.sql](../database/first-production/931_pin_query_defaults.sql) |
+| UpdatedAtUtc | DATETIME2(3) | NOT NULL | ACTIVE | `UpdatedAtUtc DATETIME2(3) NOT NULL DEFAULT SYSUTCDATETIME()` · [database/first-production/931_pin_query_defaults.sql](../database/first-production/931_pin_query_defaults.sql) |
+| ExecutionMode | NVARCHAR(16) | NOT NULL | ACTIVE | `ExecutionMode NVARCHAR(16) NOT NULL CONSTRAINT DF_WorkstationPinQueryDefault_ExecutionMode DEFAULT N'MANUAL' WITH VALUES` · [database/first-production/932_pin_query_execution.sql](../database/first-production/932_pin_query_execution.sql) |
+| FontSize | NVARCHAR(16) | NOT NULL | ACTIVE | `FontSize NVARCHAR(16) NOT NULL CONSTRAINT DF_WorkstationPinQueryDefault_FontSize DEFAULT N'medium' WITH VALUES` · [database/first-production/933_pin_query_font.sql](../database/first-production/933_pin_query_font.sql) |
+
+| Constraint | 類型 | 狀態 | 宣告／來源 |
+|---|---|---|---|
+| (unnamed PK: WorkstationId) | PRIMARY KEY | ACTIVE | `WorkstationId BIGINT NOT NULL PRIMARY KEY` · [database/first-production/931_pin_query_defaults.sql](../database/first-production/931_pin_query_defaults.sql) |
+| (unnamed DEFAULT: UpdatedAtUtc) | DEFAULT | ACTIVE | `UpdatedAtUtc DATETIME2(3) NOT NULL DEFAULT SYSUTCDATETIME()` · [database/first-production/931_pin_query_defaults.sql](../database/first-production/931_pin_query_defaults.sql) |
+| CK_WorkstationPinQueryDefault_Mode | CHECK | ACTIVE | `CHECK (PreferenceMode IN (N'PERSONAL_FIRST',N'DEVICE_FIRST',N'FIXED'))` · [database/first-production/931_pin_query_defaults.sql](../database/first-production/931_pin_query_defaults.sql) |
+| CK_WorkstationPinQueryDefault_Revision | CHECK | ACTIVE | `CHECK (Revision>0)` · [database/first-production/931_pin_query_defaults.sql](../database/first-production/931_pin_query_defaults.sql) |
+| FK_WorkstationPinQueryDefault_Station | FOREIGN KEY | ACTIVE | `FOREIGN KEY(WorkstationId) REFERENCES uqp.SharedWorkstation(Id) ON DELETE CASCADE` · [database/first-production/931_pin_query_defaults.sql](../database/first-production/931_pin_query_defaults.sql) |
+| FK_WorkstationPinQueryDefault_Query | FOREIGN KEY | ACTIVE | `FOREIGN KEY(QueryDefinitionId) REFERENCES uqp.QueryDefinition(Id) ON DELETE SET NULL` · [database/first-production/931_pin_query_defaults.sql](../database/first-production/931_pin_query_defaults.sql) |
+| DF_WorkstationPinQueryDefault_ExecutionMode | DEFAULT | ACTIVE | `DEFAULT N'MANUAL' WITH VALUES` · [database/first-production/932_pin_query_execution.sql](../database/first-production/932_pin_query_execution.sql) |
+| CK_WorkstationPinQueryDefault_ExecutionMode | CHECK | ACTIVE | `CHECK (ExecutionMode IN (N'MANUAL',N'EXECUTE',N'HIERARCHY'))` · [database/first-production/932_pin_query_execution.sql](../database/first-production/932_pin_query_execution.sql) |
+| DF_WorkstationPinQueryDefault_FontSize | DEFAULT | ACTIVE | `DEFAULT N'medium' WITH VALUES` · [database/first-production/933_pin_query_font.sql](../database/first-production/933_pin_query_font.sql) |
+| CK_WorkstationPinQueryDefault_FontSize | CHECK | ACTIVE | `CHECK (FontSize COLLATE Latin1_General_100_BIN2 IN (N'small',N'medium',N'large',N'extra-large'))` · [database/first-production/933_pin_query_font.sql](../database/first-production/933_pin_query_font.sql) |
+
 ### uqp.WorkstationPinAttemptBucket
 
 表級狀態：**UNKNOWN**；建立來源：[database/drafts/workstation_pin_runtime.forward.sql](../database/drafts/workstation_pin_runtime.forward.sql)。僅恢復的待驗收草稿，未建立正式 Migration、未部署或接入 Runtime。
@@ -1979,3 +2061,13 @@ PIN Runtime 新增正式來源 927（尚未執行），Migration 來源共 50，
 新增 `database/tools/uqp-test-reset-inventory.sql` 為人工唯讀盤點來源，只讀取目標身分、Ledger、目錄估計筆數及 FK 依賴；不新增或變更資料庫物件、不刪除資料、不授權重建，也不變更既有 50 份 Migration。物件分類及計數不變。
 
 | SOURCE | database/tools/uqp-test-reset-inventory.sql | a868918f89675863565256ae80a54eabcb98320e5655e795c60a2808a1197155 |
+
+## 2026-12-09 第一版正式建置來源補註
+
+補列既有 929–933 五份 fresh-only DDL 的來源 SHA、3 張表、19 個欄位、24 個約束（含 QueryDefinition.ShowInPortal）。這些來源已存在於第一版正式建置基準；不是本次版型新增 Migration。50 份歷史 scanner Migration 不變。未執行任何 SQL；下列指紋與上方統計為 Repository 宣告，不是正式 Catalog 獨立驗證。
+
+| SOURCE | database/first-production/929_query_hierarchy.sql | 913ea910b2f839b8857cfe7607087c9863391efaa141f72ca9d1ea9a1a7d1629 |
+| SOURCE | database/first-production/930_query_portal_visibility.sql | ebe8abeceea527b86aa1d6cc13c730052372051a68c35ea5890a305e1b155610 |
+| SOURCE | database/first-production/931_pin_query_defaults.sql | 204572f8bc1fb598b2e51a6a3b6b18da8e7d0397cbe825fa0f05f44b2a175b44 |
+| SOURCE | database/first-production/932_pin_query_execution.sql | b6df18defa7ef39e871bc96e11f621aa95ad96e83b2443a2ff435f2a5d2bbf2a |
+| SOURCE | database/first-production/933_pin_query_font.sql | 8e73605c6fb71f62b0e01c08e7fbe36b437330433f3753270e17fddad0d21c59 |

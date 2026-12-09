@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/uqp-hierarchy-layout-test-package.yml'
       - 'tools/operator/Update-UQP-Hierarchy-Test.ps1'
+      - 'docs/database-schema-inventory.md'
 permissions:
   contents: read
   actions: read
@@ -129,7 +130,7 @@ jobs:
           $actual=(git rev-parse HEAD).Trim()
           if ($LASTEXITCODE -or $actual -cne $env:GITHUB_SHA) { throw 'SOURCE_HEAD_MISMATCH' }
           $changed=@(git diff --name-only 28ae0c002188e82a99a10ea9a998bbbd72640dcd HEAD)
-          if ($LASTEXITCODE -or @($changed | Where-Object { $_ -notin @('.github/workflows/uqp-hierarchy-layout-test-package.yml','tools/operator/Update-UQP-Hierarchy-Test.ps1') }).Count) { throw 'UNVALIDATED_SOURCE_CHANGE' }
+          if ($LASTEXITCODE -or @($changed | Where-Object { $_ -notin @('.github/workflows/uqp-hierarchy-layout-test-package.yml','tools/operator/Update-UQP-Hierarchy-Test.ps1','docs/database-schema-inventory.md') }).Count) { throw 'UNVALIDATED_SOURCE_CHANGE' }
           $v = node -p 'process.platform+":"+process.arch+":"+process.version+":"+process.versions.modules'
           if ($v -ne 'win32:x64:v24.22.1:137') { throw "NODE_ABI_MISMATCH:$v" }
           if (!(Test-Path 'server/src/modules/dashboard') -or !(Test-Path 'server/src/modules/queryDefinition/queryHierarchy.routes.ts')) { throw 'COMBINED_SOURCE_REQUIRED' }
