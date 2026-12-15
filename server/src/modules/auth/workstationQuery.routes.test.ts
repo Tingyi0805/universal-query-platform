@@ -18,7 +18,7 @@ async function fixture(run: (f: { state: { active: boolean; phase: string; succe
   request: (path: string, method?: string, cookie?: string, body?:unknown) => Promise<Response> }) => Promise<void>, master = false) {
   const state = { active: true, phase: "", successes: 0, failures: 0, executes: 0,generation:"2",prefs:{available:true,device:{mode:"PERSONAL_FIRST",queryId:4,revision:1},personalQueryId:null} as QueryDefaults,writes:[] as number[] };
   const hierarchy=hierarchyFixture();hierarchy.state.managerApproved=true;hierarchy.state.pinApproved=true;
-  if(master){const g=hierarchy.state.graph;g.nodes[0]!.layout="MASTER_DETAIL";g.nodes.push({...g.nodes[1]!,id:"detailB",queryId:3});g.edges.push({...g.edges[0]!,id:"openB",to:"detailB"});}
+  if(master){const g=hierarchy.state.graph;g.nodes[0]!.layout="MASTER_DETAIL";g.nodes.push({...g.nodes[1]!,id:"detailB",queryId:3});g.edges.push({...g.edges[0]!,id:"openB",to:"detailB",trigger:"MORE"});}
 
   const sessions = { ...workstationSessions, read: async () => state.active ? {
     workstationId: 7, credentialVersion: 1, generation: state.generation, userId: 8, username: "synthetic", displayName: "Synthetic",
