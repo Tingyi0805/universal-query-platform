@@ -85,7 +85,9 @@ function lexDescription(sqlText: string, source: "SQLSERVER" | "ORACLE") {
     throw new QueryDescriptionError("DESCRIPTION_PARAMETER_UNSUPPORTED");
   });
   if (/\b[qQ]'/.test(sqlText)) throw new QueryDescriptionError("DESCRIPTION_PARAMETER_UNSUPPORTED");
-  return { sql, tokens };
+  // The Oracle statement-info API does not accept a SQL*Plus terminator.
+  // SELECT-only validation and the conservative lexer have already run.
+  return { sql: source === "ORACLE" ? sql.trimEnd().replace(/;$/, "").trimEnd() : sql, tokens };
 }
 
 /** No values/defaults enter this path. Binding names use the same strict lexer
