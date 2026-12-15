@@ -119,3 +119,14 @@ test("repeats ODBC values for repeated parameter tokens", () => {
   assert.equal(result.sql, "SELECT * FROM T WHERE A=? OR B=?");
   assert.deepEqual(result.bindValues, [5, 5]);
 });
+
+
+test("Oracle compilation removes a single terminal delimiter without rewriting literals or other dialects", () => {
+  const input = "SELECT 'a;b' AS TXT, ID FROM T WHERE ID={{ID}};  ";
+  const result = compileQuery(input, "ORACLE", { ID: 1 });
+  assert.equal(result.sql, "SELECT 'a;b' AS TXT, ID FROM T WHERE ID=:ID");
+  assert.equal(result.binds.ID, 1);
+  assert.ok(compileQuery(input, "SQLSERVER", { ID: 1 }).sql.trimEnd().endsWith(";"));
+  assert.equal(compileQuery("SELECT 1; SELECT 2;", "ORACLE", {}).sql, "SELECT 1; SELECT 2;");
+  assert.equal(compileQuery("SELECT 'unterminated;", "ORACLE", {}).sql, "SELECT 'unterminated;");
+});
