@@ -173,7 +173,7 @@ test("PIN page policy: inherit layer sizes, default override, fixed enforcement 
  }
 });
 
-test("refresh renews current layer witness, but refuses a changed parent source without delivering child",async()=>{
+test("refresh renews current layer witness and returns to changed ancestor without delivering stale child",async()=>{
  const f=hierarchyFixture();f.state.pin=true;f.state.pinApproved=true;f.state.managerApproved=true;
  const root:any=await f.pinService.create(1,"owner",{},f.identity,f.meta);
  f.state.rootWitness="4:"+"a".repeat(64);
@@ -184,7 +184,8 @@ test("refresh renews current layer witness, but refuses a changed parent source 
  const next:any=await f.pinService.act(1,root.contextId,"owner",f.identity,{kind:"REFRESH"},f.meta);
  assert.equal(next.depth,2);assert.notEqual(next.rowRefs[0],child.rowRefs[0]);
  f.state.rootWitness="4:"+"c".repeat(64);const before=f.state.pages.filter(p=>p.queryId===2).length;
- await assert.rejects(f.pinService.act(1,root.contextId,"owner",f.identity,{kind:"REFRESH"},f.meta),/HIERARCHY_SOURCE_PAGE_CHANGED/);
+ const recovered:any=await f.pinService.act(1,root.contextId,"owner",f.identity,{kind:"REFRESH"},f.meta);
+ assert.equal(recovered.depth,1);assert.equal(recovered.recoveredAncestor,true);assert.notEqual(recovered.rowRefs[0],refreshed.rowRefs[0]);
  assert.equal(f.state.pages.filter(p=>p.queryId===2).length,before);
 });
 
@@ -236,7 +237,7 @@ test("master selection never returns partial panes when sibling access is revoke
   if(failure==="witness")f.state.rootWitness="4:"+"a".repeat(64);
   await assert.rejects(f.service.master(1,r.contextId,failure==="foreign"?"b":"a",f.identity,r.rowRefs[0],f.meta));
   if(failure==="denied")assert(!f.state.pages.some(p=>p.queryId===3));
-  if(failure!=="foreign")await assert.rejects(f.service.act(1,r.contextId,"a",f.identity,{kind:"PAGE",controls:hierarchyPageSchema.parse({})},f.meta),/CONTEXT_NOT_FOUND/);
+  if(failure!=="foreign")await assert.rejects(f.service.act(1,r.contextId,"a",f.identity,{kind:"PAGE",controls:hierarchyPageSchema.parse({})},f.meta),failure==="witness"?/HIERARCHY_SOURCE_PAGE_CHANGED/:/CONTEXT_NOT_FOUND/);
  }
 });
 
@@ -262,7 +263,7 @@ test("master paging refuses unknown/stale selection, sibling authorization drift
   if(failure==="source-changed")f.state.childWitness="4:"+"a".repeat(64);
   if(failure==="parent-page"){const next:any=await f.service.act(1,r.contextId,"a",f.identity,{kind:"PAGE",controls:hierarchyPageSchema.parse({page:2})},f.meta);row=next.rowRefs[0];}
   await assert.rejects(f.service.master(1,r.contextId,"a",f.identity,row,f.meta,{panelId:failure==="unknown-panel"?"fake":"open",page:2}));
-  await assert.rejects(f.service.act(1,r.contextId,"a",f.identity,{kind:"PAGE",controls:hierarchyPageSchema.parse({})},f.meta),/CONTEXT_NOT_FOUND/);
+  await assert.rejects(f.service.act(1,r.contextId,"a",f.identity,{kind:"PAGE",controls:hierarchyPageSchema.parse({})},f.meta),failure==="source-changed"?/HIERARCHY_SOURCE_PAGE_CHANGED/:/CONTEXT_NOT_FOUND/);
  }
 });
 test("PIN master paging uses current device page policy and rejects revoked panel",async()=>{
@@ -308,4 +309,34 @@ test("small leaf mode requests a bounded page, keeps larger results pageable and
  const pr:any=await p.pinService.create(1,"a",{},p.identity,p.meta);
  const pc:any=await p.pinService.act(1,pr.contextId,"a",p.identity,{kind:"NAVIGATE",edge:"open",rowRef:pr.rowRefs[0]},p.meta);
  assert.equal(pc.singlePageMode,true);assert.equal(pc.pagination.pageSize,2);assert.equal(pc.pagination.totalPages,2);
+});
+
+test("source-only page drift clears old handles; explicit refresh preserves the current level",async()=>{
+ const f=hierarchyFixture(),root:any=await f.service.create(1,"a",{},f.identity,f.meta);
+ const child:any=await f.service.act(1,root.contextId,"a",f.identity,{kind:"NAVIGATE",edge:"open",rowRef:root.rowRefs[0]},f.meta);
+ f.state.childWitness="4:"+"d".repeat(64);
+ await assert.rejects(f.service.act(1,root.contextId,"a",f.identity,{kind:"PAGE",controls:hierarchyPageSchema.parse({page:2})},f.meta),/HIERARCHY_SOURCE_PAGE_CHANGED/);
+ await assert.rejects(f.service.act(1,root.contextId,"a",f.identity,{kind:"NAVIGATE",edge:"open",rowRef:child.rowRefs[0]},f.meta),/HIERARCHY_SOURCE_PAGE_CHANGED/);
+ const fresh:any=await f.service.act(1,root.contextId,"a",f.identity,{kind:"REFRESH"},f.meta);
+ assert.equal(fresh.depth,2);assert.equal(fresh.pagination.page,1);assert.notEqual(fresh.rowRefs[0],child.rowRefs[0]);
+ assert.equal(f.state.pages.at(-1)!.values.KEY,11);
+});
+test("a changed middle ancestor falls back to level two, not the root",async()=>{
+ const f=hierarchyFixture();const g=f.state.graph;
+ g.nodes.push({...g.nodes[1]!,id:"leaf",queryId:3});g.edges.push({...g.edges[0]!,id:"leafOpen",from:"detail",to:"leaf"});
+ const r:any=await f.service.create(1,"a",{},f.identity,f.meta);
+ const m:any=await f.service.act(1,r.contextId,"a",f.identity,{kind:"NAVIGATE",edge:"open",rowRef:r.rowRefs[0]},f.meta);
+ await f.service.act(1,r.contextId,"a",f.identity,{kind:"NAVIGATE",edge:"leafOpen",rowRef:m.rowRefs[0]},f.meta);
+ f.state.childWitness="4:"+"d".repeat(64);
+ const before=f.state.pages.filter(p=>p.queryId===3).length;
+ const fresh:any=await f.service.act(1,r.contextId,"a",f.identity,{kind:"REFRESH"},f.meta);
+ assert.equal(fresh.depth,2);assert.equal(fresh.recoveredAncestor,true);assert.equal(f.state.pages.filter(p=>p.queryId===3).length,before);
+});
+test("authorization revocation during recovery never resumes delivery",async()=>{
+ const f=hierarchyFixture(),r:any=await f.service.create(1,"a",{},f.identity,f.meta);
+ f.state.rootWitness="4:"+"e".repeat(64);
+ await assert.rejects(f.service.act(1,r.contextId,"a",f.identity,{kind:"PAGE",controls:hierarchyPageSchema.parse({})},f.meta),/HIERARCHY_SOURCE_PAGE_CHANGED/);
+ f.state.denied=1;await assert.rejects(f.service.act(1,r.contextId,"a",f.identity,{kind:"REFRESH"},f.meta));
+ assert.equal(f.state.successes,1);f.state.denied=0;
+ await assert.rejects(f.service.act(1,r.contextId,"a",f.identity,{kind:"REFRESH"},f.meta),/CONTEXT_NOT_FOUND/);
 });
