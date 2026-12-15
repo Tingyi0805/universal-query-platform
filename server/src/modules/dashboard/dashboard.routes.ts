@@ -44,10 +44,11 @@ import { z } from "zod";
 import { authenticateJwt, requirePermission } from "../auth/auth.middleware.js";
 import { executeSavedDataset } from "../dataset/dataset.service.js";
 import { getDataset } from "../dataset/dataset.repository.js";
-import { getDashboardSensitivitySnapshot } from "../dataset/datasetSensitiveColumn.repository.js";
+import {managerPublicDisplayRepository} from "../dataset/datasetManagerPublicDisplay.repository.js";
+import { getDashboardSensitivitySnapshot,getDatasetSensitivitySnapshot } from "../dataset/datasetSensitiveColumn.repository.js";
 import { auditDashboardPatientList } from "../audit/patientDisclosure.service.js";
 import { auditRequestContext } from "../audit/auditContext.js";
-import { tryWriteAuditEvent } from "../audit/audit.repository.js";
+import { tryWriteAuditEvent,writeAuditEvent } from "../audit/audit.repository.js";
 import { getEffectiveQueryAccess, getQueryDefinition } from "../queryDefinition/queryDefinition.repository.js";
 import { listReportColumns } from "../queryDefinition/reportColumn.repository.js";
 import {
@@ -199,8 +200,16 @@ const queryExecution = createQuerySourceExecution({ loadUserSources: loadUserPla
   getApprovalEvidence: getDashboardApprovalEvidence,
   getSession: getTokenSessionState, getQuery: getQueryDefinition, getAccess: getEffectiveQueryAccess,
   getAccessRevision: getQueryAccessRevision, getDataset, getParameters: listDatasetParameters,
-  getDataSource: getDataSourcePlaybackState, getSensitivity: getDashboardSensitivitySnapshot,
+  getDataSource: getDataSourcePlaybackState, getSensitivity: async id=>{
+    const policy=await getDatasetSensitivitySnapshot(id);
+    // Only Query-only runtime may inspect the truly missing-policy case.
+    // Its separate receipt reader rejects legacy/patient protection.
+    return policy.version===0&&!policy.columns.length?policy:getDashboardSensitivitySnapshot(id);
+  },
   getManagerApproval: readWholeQueryApproval,
+  getManagerPublicDisplay: id=>managerPublicDisplayRepository.get(id),
+  auditManagerPublicPage: input=>writeAuditEvent({eventType:"DASHBOARD_PUBLIC_PAGE_AUTHORIZED",userId:input.userId,queryDefinitionId:input.queryId,datasetId:input.datasetId,
+    parameters:{dashboardId:input.dashboardId,sourceKey:input.sourceKey,deviceId:input.deviceId??null,page:input.page,rowCount:input.rowCount,publicDecisionId:input.decisionId}}),
   execute: executeSavedDataset, audit: auditDashboardPatientList }, (device, context) => context === "user" ? env.DASHBOARD_QUERY_SOURCE_EXECUTION && env.DASHBOARD_QUERY_DEVICE_PLAYBACK : device ? env.DASHBOARD_QUERY_DEVICE_PLAYBACK : env.DASHBOARD_QUERY_SOURCE_EXECUTION);
 
 // The existing SQL repositories and audited Query delivery are shared by
