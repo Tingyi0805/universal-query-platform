@@ -1,6 +1,7 @@
 import { devicePendingInvalidationClause, requireUnmanagedDeviceCredential } from "./dashboardDeviceCredentialWriters.js";
 import { requireDeviceLifecycleSchema } from "./dashboardDeviceLifecycleSchema.js";
 import {dashboardSecurityFailure} from "./dashboardSecurityFailure.js";
+import {managerPublicDisplayRepository} from "../dataset/datasetManagerPublicDisplay.repository.js";
 import { datasetPublicDisplayRepository } from "../dataset/datasetPublicDisplay.repository.js";
 import sql from "mssql";
 import { getPlatformDbPool } from "../../config/database.js";
@@ -74,6 +75,11 @@ return createQuerySourceStore({ ...deps,
           SELECT ColumnName FROM uqp.DatasetSensitiveColumn WHERE DatasetId=@id;
           SELECT IsEnabled,PatientKeyColumn FROM uqp.DatasetPatientAuditConfig WHERE DatasetId=@id`);
         const recordsets = result.recordsets as unknown as Record<string, unknown>[][];
+        if(!recordsets[0]?.length&&!recordsets[1]?.length&&!recordsets[2]?.length){
+          const review=await managerPublicDisplayRepository.getInTransaction(transaction,datasetId).catch(()=>{throw new QuerySourceError("QUERY_SOURCE_PUBLIC_POLICY_REQUIRED",403);});
+          if(review.status!=="APPROVED"||!review.decisionId)throw new QuerySourceError("QUERY_SOURCE_PUBLIC_POLICY_REQUIRED",403);
+          return;
+        }
         if (!recordsets[0]?.length || Number(recordsets[0][0]!.VersionNumber) < 1 || !recordsets[1]?.length)
           throw new QuerySourceError("QUERY_SOURCE_SENSITIVITY_NOT_READY");
         const display=await datasetPublicDisplayRepository.getInTransaction(transaction,datasetId).catch(error=>{const safe=dashboardSecurityFailure(error);throw new QuerySourceError(safe?.code??"QUERY_SOURCE_PUBLIC_POLICY_REQUIRED",safe?.status??503);});
