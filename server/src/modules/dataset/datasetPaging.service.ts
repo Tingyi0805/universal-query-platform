@@ -9,7 +9,7 @@ import {assertSelectOnlySql} from "../../query/selectOnlySql.js";
 import {compileQuery} from "../../query/queryCompiler.js";
 import type {DataSourceAdapter} from "../datasource/adapters/datasourceAdapter.js";
 import type {DataSourceType} from "../datasource/datasource.types.js";
-export type SavedPagePlan={page:number;pageSize:number;orderBy:string[];search:{column:string;text:string}|null;sort:{column:string;direction:"ASC"|"DESC"}|null;expectedWitness?:string};
+export type SavedPagePlan={page:number;pageSize:number;orderBy:string[];orderDirections?:("ASC"|"DESC")[];search:{column:string;text:string}|null;sort:{column:string;direction:"ASC"|"DESC"}|null;expectedWitness?:string};
 const fail=():never=>{throw new Error("HIERARCHY_PAGING_UNSUPPORTED");};
 export function compileSavedPage(sqlText:string,type:DataSourceType,values:Record<string,unknown>,plan:SavedPagePlan){
  assertSelectOnlySql(sqlText);
@@ -19,7 +19,7 @@ export function compileSavedPage(sqlText:string,type:DataSourceType,values:Recor
  if(/\bUQP_HP_[A-Z_]+\b/i.test(words))return fail();
  if(!["SQLSERVER","ORACLE"].includes(type)||!/^SELECT\b/i.test(clean)||/;|--|\/\*|\b(?:ORDER\s+BY|OFFSET|FETCH|FOR\s+XML|FOR\s+JSON|OPTION|OPENQUERY|OPENROWSET|OPENDATASOURCE)\b/i.test(words))return fail();
  const identifiers=[...plan.orderBy,...(plan.search?[plan.search.column]:[]),...(plan.sort?[plan.sort.column]:[])];
- if(!plan.orderBy.length||identifiers.some(n=>!/^[\p{L}_][\p{L}\p{N}_ ]{0,127}$/u.test(n))||!Number.isSafeInteger(plan.page)||plan.page<1||!Number.isInteger(plan.pageSize)||plan.pageSize<1||plan.pageSize>100||plan.sort&&!['ASC','DESC'].includes(plan.sort.direction))return fail();
+ if(!plan.orderBy.length||plan.orderBy.length>8||new Set(plan.orderBy).size!==plan.orderBy.length||plan.orderDirections&&(plan.orderDirections.length!==plan.orderBy.length||plan.orderDirections.some(d=>d!=="ASC"&&d!=="DESC"))||identifiers.some(n=>!/^[\p{L}_][\p{L}\p{N}_ ]{0,127}$/u.test(n))||!Number.isSafeInteger(plan.page)||plan.page<1||!Number.isInteger(plan.pageSize)||plan.pageSize<1||plan.pageSize>100||plan.sort&&!['ASC','DESC'].includes(plan.sort.direction))return fail();
  const compiled=compileQuery(clean,type,values),prefix="UQP_HP_";
  if(Object.keys(compiled.binds).some(n=>n.toUpperCase().startsWith(prefix)))return fail();
  const quote=(n:string)=>type==="SQLSERVER"?`[${n}]`:`"${n}"`,bind=(n:string)=>type==="SQLSERVER"?`@${prefix}${n}`:`:${prefix}${n}`;
@@ -31,7 +31,8 @@ export function compileSavedPage(sqlText:string,type:DataSourceType,values:Recor
   where=` WHERE CAST(uqp_page.${quote(plan.search.column)} AS ${type==="SQLSERVER"?"nvarchar(4000)":"varchar2(4000)"}) LIKE ${bind("SEARCH")} ESCAPE '~'`;
  }
  const keys=[...(plan.sort?[plan.sort.column]:[]),...plan.orderBy.filter(n=>n!==plan.sort?.column)];
- const order=keys.map((n,i)=>`uqp_page.${quote(n)} ${i===0&&plan.sort?plan.sort.direction:"ASC"}`).join(",");
+ const direction=(n:string)=>plan.sort?.column===n?plan.sort.direction:plan.orderDirections?.[plan.orderBy.indexOf(n)]??"ASC";
+ const order=keys.map(n=>`uqp_page.${quote(n)} ${direction(n)}`).join(",");
  const from=` FROM (${compiled.sql}) uqp_page${where}`;
  // A bounded ordered-key witness detects membership/order drift between pages.
  // One source transaction protects count, uniqueness, witness and page together.
@@ -45,7 +46,7 @@ export function compileSavedPage(sqlText:string,type:DataSourceType,values:Recor
  SELECT @uqp_witness=HASHBYTES('SHA2_256',CONVERT(nvarchar(max),COALESCE((SELECT TOP (${bind("CAPPLUS")}) uqp_page.*${from} ORDER BY ${order} FOR JSON PATH,INCLUDE_NULL_VALUES),N'[]')));
  SELECT CONVERT(varchar(20),@uqp_total) UQP_HP_TOTAL,CONVERT(varchar(64),@uqp_witness,2) UQP_HP_WITNESS,uqp_rows.*
  FROM (SELECT 1 placeholder) uqp_count OUTER APPLY(SELECT 1 UQP_HP_HAS_ROW,uqp_page.*${from} ORDER BY ${order} OFFSET ${bind("OFFSET")} ROWS FETCH NEXT ${bind("LIMIT")} ROWS ONLY) uqp_rows
- ORDER BY ${keys.map((n,i)=>`uqp_rows.${quote(n)} ${i===0&&plan.sort?plan.sort.direction:"ASC"}`).join(",")};
+ ORDER BY ${keys.map(n=>`uqp_rows.${quote(n)} ${direction(n)}`).join(",")};
  COMMIT; SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
  END TRY BEGIN CATCH IF XACT_STATE()<>0 ROLLBACK; SET TRANSACTION ISOLATION LEVEL READ COMMITTED; THROW; END CATCH;`;
  const oracleCountSql=type==="ORACLE"?`SELECT NVL(SUM(UQP_HP_GROUP_SIZE),0) AS UQP_HP_TOTAL,NVL(MAX(UQP_HP_GROUP_SIZE),0) AS UQP_HP_MAX_GROUP FROM (SELECT COUNT(*) AS UQP_HP_GROUP_SIZE${from} GROUP BY ${plan.orderBy.map(n=>`uqp_page.${quote(n)}`).join(",")})`:null;
