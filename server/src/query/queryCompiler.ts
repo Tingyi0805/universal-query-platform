@@ -19,6 +19,17 @@ export function compileQuery(
   bindValues: unknown[];
   parameterNames: string[];
 } {
+  // Oracle drivers accept a statement, not a SQL*Plus statement terminator.
+  // Remove only one terminal delimiter outside ordinary string/identifier quotes.
+  // Do not rewrite or repair multiple statements, comments, or alternative literals.
+  if (type === "ORACLE" && !/--|\/\*|\bq\s*'/i.test(sqlText)) {
+    const trimmed = sqlText.trimEnd();
+    if (trimmed.endsWith(";")) {
+      const prefix = trimmed.slice(0, -1);
+      const outside = prefix.replace(/'(?:''|[^'])*'|"(?:""|[^"])*"/g, "");
+      if (!/['";]/.test(outside)) sqlText = prefix.trimEnd();
+    }
+  }
   const quotedToken = sqlText.match(/'\s*\{\{([A-Z][A-Z0-9_]*)\}\}\s*'/);
   if (quotedToken?.[1]) throw new Error(`QUOTED_QUERY_PARAMETER:${quotedToken[1]}`);
 
