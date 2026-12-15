@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from "react";
 import {apiRequest} from "../api/client";
 import {useAuth} from "../auth/AuthContext";
 import "./hierarchy.css";
-type Node={id:string;queryId:number;layout:"TABLE"|"CARDS"|"DETAIL"|"MASTER_DETAIL";masterWidth?:number;pageSize:number;orderBy:string[]};
+type Node={id:string;queryId:number;layout:"TABLE"|"CARDS"|"DETAIL"|"MASTER_DETAIL";masterWidth?:number;pageSize:number;orderBy:string[];orderDirections?:("ASC"|"DESC")[]};
 type Edge={id:string;from:string;to:string;label:string;trigger:"ROW"|"COLUMN"|"MORE";column?:string;panelHeight?:number;display:"PAGE"|"PANEL"|"MODAL";bindings:{field:string;parameter:string;type:string}[]};
 type Graph={version:1;root:string;nodes:Node[];edges:Edge[]};
 type Options={columns:{name:string;label:string;canBind:boolean}[];parameters:{name:string;dataType:string;controlType:string}[]};
@@ -86,7 +86,16 @@ export function QueryHierarchyEditor({queryId}:{queryId:number}){
       {n.layout==="DETAIL"&&<p className="hierarchy-wide field-hint">依已發布 Query 的顯示欄位與順序，逐筆完整呈現文字、原始換行與段落。建議每頁 1 筆病歷或報告。</p>}
       {n.layout==="MASTER_DETAIL"&&<><p className="hierarchy-wide field-hint">點選左側一筆資料，同步顯示 1 至 4 組子查詢。子查詢須為末層；順序、名稱、大小與參數映射在下方設定。</p><label>左側清單寬度（%）<select aria-label={`${n.id} 左側清單寬度`} value={n.masterWidth??30} onChange={e=>patchNode(n.id,{masterWidth:Number(e.target.value)})}>{[25,30,35,40,45,50,55,60].map(v=><option key={v} value={v}>{v}%</option>)}</select></label></>}
       <label>每頁筆數<input aria-label={`${n.id} 每頁筆數`} type="number" min={1} max={100} value={n.pageSize} onChange={e=>patchNode(n.id,{pageSize:Number(e.target.value)})}/></label>
-      <label className="hierarchy-wide">伺服器排序鍵<select aria-label={`${n.id} 排序鍵`} value={n.orderBy[0]??""} onChange={e=>patchNode(n.id,{orderBy:e.target.value?[e.target.value]:[]})}><option value="">請選擇穩定鍵</option>{options[n.queryId]?.columns.filter(c=>c.canBind).map(c=><option key={c.name} value={c.name}>{c.label}</option>)}</select><small className="field-hint">必須能唯一識別查詢結果中的每筆紀錄。</small></label>
+      <div className="hierarchy-wide">
+       <strong>伺服器組合排序鍵</strong>
+       <p className="field-hint">依序排序（最多 8 欄）；組合鍵須能唯一識別每筆紀錄。舊設定未指定方向時維持 ASC。</p>
+       {n.orderBy.map((key,index)=><div className="hierarchy-fields" key={index}>
+        <label>第 {index+1} 欄<select aria-label={`${n.id} 排序鍵 ${index+1}`} value={key} onChange={e=>patchNode(n.id,{orderBy:n.orderBy.map((v,i)=>i===index?e.target.value:v)})}><option value="">請選擇穩定鍵</option>{options[n.queryId]?.columns.filter(c=>c.canBind&&(!n.orderBy.includes(c.name)||c.name===key)).map(c=><option key={c.name} value={c.name}>{c.label}</option>)}</select></label>
+        <label>方向<select aria-label={`${n.id} 排序方向 ${index+1}`} value={n.orderDirections?.[index]??"ASC"} onChange={e=>patchNode(n.id,{orderDirections:n.orderBy.map((_,i)=>i===index?e.target.value as "ASC"|"DESC":n.orderDirections?.[i]??"ASC")})}><option value="ASC">ASC（小到大）</option><option value="DESC">DESC（大到小）</option></select></label>
+        <button type="button" className="secondary-button" onClick={()=>patchNode(n.id,{orderBy:n.orderBy.filter((_,i)=>i!==index),orderDirections:n.orderBy.length>1?n.orderBy.map((_,i)=>n.orderDirections?.[i]??"ASC").filter((_,i)=>i!==index):undefined})}>移除排序鍵</button>
+       </div>)}
+       {n.orderBy.length<8&&<label>新增排序鍵<select aria-label={`${n.id} 新增排序鍵`} value="" onChange={e=>{if(e.target.value)patchNode(n.id,{orderBy:[...n.orderBy,e.target.value],orderDirections:[...n.orderBy.map((_,i)=>n.orderDirections?.[i]??"ASC"),"ASC"]});}}><option value="">請選擇欄位</option>{options[n.queryId]?.columns.filter(c=>c.canBind&&!n.orderBy.includes(c.name)).map(c=><option key={c.name} value={c.name}>{c.label}</option>)}</select></label>}
+      </div>
      </div>
     </fieldset>)}</div>
    </div>
