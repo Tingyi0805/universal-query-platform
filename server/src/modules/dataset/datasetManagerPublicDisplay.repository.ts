@@ -17,9 +17,10 @@ const digest=z.string().regex(/^[a-f0-9]{64}$/);
 const exactId=z.string().regex(/^[1-9][0-9]{0,18}$/);
 const decisionSchema=z.object({scope:z.literal(scope),approved:z.boolean(),fingerprint:digest,requestId:z.string().uuid(),confirmedNonIdentifying:z.boolean()}).strict().refine(d=>d.approved===d.confirmedNonIdentifying);
 type Actor=(tx:sql.Transaction)=>Promise<RuntimeIdentity>;
-export type ManagerPublicCandidate={fingerprint:string;columns:string[];queryIds:number[]};
+export type ManagerPublicCandidate={fingerprint:string;columns:string[];queryIds:number[];queryProofs:Record<string,string>};
 export type ManagerPublicDisplayState=ManagerPublicCandidate&{status:"APPROVED"|"UNAPPROVED"|"STALE";decisionId:string|null};
 type Receipt=Awaited<ReturnType<typeof readWholeQueryApproval>>;
+export const managerPublicReceiptDigest=(receipt:Receipt)=>createHash("sha256").update(JSON.stringify(receipt)).digest("hex");
 const fail=(code="MANAGER_PUBLIC_DISPLAY_NOT_READY",status=409):never=>{throw new QueryDeliveryError(code,status);};
 
 /** The manager's internal receipt is NOT public authority. This candidate only
@@ -38,7 +39,7 @@ export function buildManagerPublicCandidate(input:{
    queries.some(q=>!Number.isSafeInteger(q.id)||q.id<1||q.receipt.approval.datasetId!==dataset.datasetId||
      q.receipt.approval.dataSourceId!==dataset.managerApproval.dataSourceId||q.receipt.approval.sourceConfigurationVersion!==dataset.managerApproval.sourceConfigurationVersion||
      q.receipt.datasetDecisionId!==dataset.managerApproval.decisionId||JSON.stringify(q.receipt.approval.columns)!==JSON.stringify(names)))return fail();
- return {fingerprint:createHash("sha256").update(JSON.stringify([scope,dataset,columns,input.parameters,queries])).digest("hex"),columns:names,queryIds:queries.map(q=>q.id)};
+ return {fingerprint:createHash("sha256").update(JSON.stringify([scope,dataset,columns,input.parameters,queries])).digest("hex"),columns:names,queryIds:queries.map(q=>q.id),queryProofs:Object.fromEntries(queries.map(q=>[String(q.id),managerPublicReceiptDigest(q.receipt)]))};
 }
 export function evaluateManagerPublicDecision(candidate:ManagerPublicCandidate,row?:{DecisionId:unknown;ActorId:unknown;EventType:unknown;ParametersJson:unknown}):ManagerPublicDisplayState{
  if(!row)return {...candidate,status:"UNAPPROVED",decisionId:null};
