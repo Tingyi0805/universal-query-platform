@@ -20,10 +20,16 @@ type MasterPageState={page:number;witness:NonNullable<Frame["witness"]>;evidence
 type Context={root:number;owner:string;savedRevision:string;graph:HierarchyGraph;expires:number;stack:Frame[];rows:Map<string,Record<string,unknown>>;
  bindings:Record<string,string>;evidence:Map<string,string>;busy:boolean;bytes:number;pagePolicy:DevicePagePolicy;masterSelection?:{rowRef:string;panels:Map<string,MasterPageState>}};
 type Meta={ipAddress:string|null;userAgent:string|null};
+function approvedReportKeys(c:HierarchyOpen){
+ return ("receipt" in c?c.reports:deliveryReportColumns(c.snapshot.policy,c.reports)).map(r=>({...r,canFilter:"receipt" in c?c.receipt.approval.columns.includes(r.columnName):c.snapshot.policy.rules.some(p=>p.columnName===r.columnName&&p.mode==="NONE")}));
+}
 export function hierarchyVisibleColumns(c:HierarchyOpen){
- const reports=("receipt" in c?c.reports:deliveryReportColumns(c.snapshot.policy,c.reports)).filter(r=>r.isVisible).sort((a,b)=>a.displayOrder-b.displayOrder);
+ const reports=approvedReportKeys(c).filter(r=>r.isVisible).sort((a,b)=>a.displayOrder-b.displayOrder);
  if(!reports.length||reports.some(r=>r.groupOrder!==null||r.aggregateType!=="NONE"))throw new QueryDeliveryError("HIERARCHY_REPORT_REQUIRES_FLAT_COLUMNS");
- return reports.map((r,i)=>({...r,key:`c${i}`,canFilter:"receipt" in c?c.receipt.approval.columns.includes(r.columnName):c.snapshot.policy.rules.some(p=>p.columnName===r.columnName&&p.mode==="NONE")}));
+ return reports.map((r,i)=>({...r,key:`c${i}`}));
+}
+function eligibleHiddenKeys(c:HierarchyOpen){
+ return approvedReportKeys(c).filter(r=>!r.isVisible&&r.canFilter&&r.groupOrder===null&&r.aggregateType==="NONE");
 }
 export function createQueryHierarchyService(deps=hierarchyServiceDependencies,mode:"JWT"|"PIN"="JWT"){
  const contextLifetime=(actor:Awaited<ReturnType<HierarchyIdentity>>)=>mode==="PIN"?1000*(Number.isInteger(actor.pinIdleSeconds)&&actor.pinIdleSeconds!>=60&&actor.pinIdleSeconds!<=900?actor.pinIdleSeconds!:180):120000;
@@ -35,8 +41,15 @@ export function createQueryHierarchyService(deps=hierarchyServiceDependencies,mo
   await requireIdentity(identity,tx);
   const c=await (tx?deps.transactionDelivery(tx):deps.delivery).open(node.queryId,"EXECUTE",(t)=>requireIdentity(identity,t??tx));await c.revalidate(tx);
   const columns=hierarchyVisibleColumns(c),clear=new Set(columns.filter(r=>r.canFilter).map(r=>r.columnName));
-  for(const field of [...node.orderBy,...graph.edges.filter(e=>e.from===node.id).flatMap(e=>[...e.bindings.map(b=>b.field),...(e.column?[e.column]:[])])])
-   if(!clear.has(field))throw new QueryDeliveryError("HIERARCHY_MASKED_OR_HIDDEN_KEY",403);
+  // Report visibility is not a disclosure policy. Hidden keys must be explicitly
+  // configured for one server-only purpose, and still pass the live raw policy.
+  const hidden=new Set(eligibleHiddenKeys(c).map(r=>r.columnName)),mapping=node.hiddenMappingKeys??[],sorting=node.hiddenSortKeys??[];
+  if([...mapping,...sorting].some(k=>!hidden.has(k)))throw new QueryDeliveryError("HIERARCHY_MASKED_OR_HIDDEN_KEY",403);
+  for(const field of node.orderBy)if(!clear.has(field)&&!sorting.includes(field))throw new QueryDeliveryError("HIERARCHY_MASKED_OR_HIDDEN_KEY",403);
+  for(const edge of graph.edges.filter(e=>e.from===node.id)){
+   if(edge.column&&!clear.has(edge.column))throw new QueryDeliveryError("HIERARCHY_MASKED_OR_HIDDEN_KEY",403);
+   for(const b of edge.bindings)if(!clear.has(b.field)&&!mapping.includes(b.field))throw new QueryDeliveryError("HIERARCHY_MASKED_OR_HIDDEN_KEY",403);
+  }
   const parameters=runtimeParameterDefinitions(c.dataset.sqlText,await deps.parameters(c.query.datasetId,tx));
   const revision=await deps.revision(node.queryId,tx);
   const exactBinding=hash([node.queryId,c.query.datasetId,revision,parameters,"receipt" in c?c.receipt:c.snapshot,c.reports]);
@@ -118,7 +131,7 @@ export function createQueryHierarchyService(deps=hierarchyServiceDependencies,mo
    const visible=new Set(state.columns.map(r=>r.columnName));
    const result={...output.result,columns:output.result.columns.filter(col=>visible.has(col.name)),rows:output.result.rows.map(row=>Object.fromEntries(Object.entries(row).filter(([k])=>visible.has(k))))};
    const refs=new Map<string,Record<string,unknown>>(),fields=new Set(c.graph.edges.filter(e=>e.from===node.id).flatMap(e=>e.bindings.map(b=>b.field)));
-   const rowRefs=result.rows.map(row=>{const ref=opaque(),values:Record<string,unknown>=Object.create(null);for(const f of fields){if(!Object.hasOwn(row,f))throw new QueryDeliveryError("HIERARCHY_FIELD_MISSING");values[f]=row[f];}refs.set(ref,values);return ref;});
+   const rowRefs=output.result.rows.map(row=>{const ref=opaque(),values:Record<string,unknown>=Object.create(null);for(const f of fields){if(!Object.hasOwn(row,f))throw new QueryDeliveryError("HIERARCHY_FIELD_MISSING");values[f]=row[f];}refs.set(ref,values);return ref;});
    const bytes=Buffer.byteLength(JSON.stringify([stack,[...refs]]));
    if(bytes>2000000||[...contexts.values()].reduce((n,v)=>n+v.bytes,bytes)>20000000)throw new QueryDeliveryError("HIERARCHY_CAPACITY",503);
    const final=async(tx?:sql.Transaction)=>{
@@ -190,7 +203,7 @@ export function createQueryHierarchyService(deps=hierarchyServiceDependencies,mo
  return {validate,bindingEvidence,master,async options(queryId:number,identity:HierarchyIdentity){
   const c=await deps.delivery.open(queryId,"EXECUTE",()=>requireIdentity(identity));const columns=hierarchyVisibleColumns(c);
   const parameters=runtimeParameterDefinitions(c.dataset.sqlText,await deps.parameters(c.query.datasetId));await c.revalidate();
-  return {columns:columns.map(r=>({name:r.columnName,label:r.displayLabel,canBind:r.canFilter})),parameters:parameters.map(p=>({name:p.name,dataType:p.dataType,controlType:p.controlType}))};
+  return {columns:[...columns.map(r=>({name:r.columnName,label:r.displayLabel,canBind:r.canFilter,isVisible:true})),...eligibleHiddenKeys(c).map(r=>({name:r.columnName,label:r.displayLabel,canBind:true,isVisible:false}))],parameters:parameters.map(p=>({name:p.name,dataType:p.dataType,controlType:p.controlType}))};
  },async create(root:number,owner:string,values:Record<string,unknown>,identity:HierarchyIdentity,meta:Meta){
   sweep();const actor=await requireIdentity(identity);if(contexts.size>=100)throw new QueryDeliveryError("HIERARCHY_CAPACITY",503);
   const saved=await deps.store.read(root);if(!saved)throw new QueryDeliveryError("HIERARCHY_NOT_CONFIGURED",404);
