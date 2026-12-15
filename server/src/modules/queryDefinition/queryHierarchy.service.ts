@@ -26,7 +26,8 @@ function approvedReportKeys(c:HierarchyOpen){
 export function hierarchyVisibleColumns(c:HierarchyOpen){
  const reports=approvedReportKeys(c).filter(r=>r.isVisible).sort((a,b)=>a.displayOrder-b.displayOrder);
  if(!reports.length||reports.some(r=>r.groupOrder!==null||r.aggregateType!=="NONE"))throw new QueryDeliveryError("HIERARCHY_REPORT_REQUIRES_FLAT_COLUMNS");
- return reports.map((r,i)=>({...r,key:`c${i}`}));
+ // Keep legacy structural binding JSON property order for saved graphs.
+ return reports.map(({canFilter,...r},i)=>({...r,key:`c${i}`,canFilter}));
 }
 function eligibleHiddenKeys(c:HierarchyOpen){
  return approvedReportKeys(c).filter(r=>!r.isVisible&&r.canFilter&&r.groupOrder===null&&r.aggregateType==="NONE");
