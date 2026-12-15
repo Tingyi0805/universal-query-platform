@@ -7,6 +7,7 @@ import { writeAuditEvent } from "../audit/audit.repository.js";
 import { requirePermission } from "../auth/auth.middleware.js";
 import { createRuntimeIdentityVerifier, QueryDeliveryError } from "../queryDefinition/queryDelivery.js";
 import { datasetPublicDisplayRepository } from "./datasetPublicDisplay.repository.js";
+import { managerPublicDisplayRepository,type ManagerPublicDisplayState } from "./datasetManagerPublicDisplay.repository.js";
 import { getDatasetSensitivitySnapshot } from "./datasetSensitiveColumn.repository.js";
 import { managerPlaybackGrants } from "./datasetManagementApproval.policy.js";
 import { DatasetDisplayError } from "./datasetDisplaySchema.js";
@@ -26,6 +27,9 @@ const playbackSchema = z.object({
   requestId: z.string().uuid(),
 }).strict();
 
+const managerPlaybackSchema=z.object({
+ approve:z.boolean(),confirmedNonIdentifying:z.boolean(),expectedFingerprint:z.string().regex(/^[a-f0-9]{64}$/),expectedDecisionId:z.string().regex(/^[1-9][0-9]{0,18}$/).nullable(),requestId:z.string().uuid()
+}).strict().refine(v=>v.approve===v.confirmedNonIdentifying);
 class ApprovalError extends Error {
   constructor(readonly code: string, readonly status = 409) { super(code); }
 }
@@ -79,6 +83,10 @@ function respondError(res: import("express").Response, e: unknown) {
     DATASET_DISPLAY_DATASET_FORBIDDEN: "目前帳號沒有此 Dataset 所需的查詢權限。",
     DATASET_NOT_AVAILABLE: "Dataset 尚未核准使用、已封存或資料來源不可用。",
     DATASET_DISPLAY_MANAGEMENT_DISABLED: "公共顯示政策管理功能尚未啟用，不能核准播放。",
+    MANAGER_PUBLIC_DISPLAY_NOT_READY: "請先完成 Dataset 使用核准、儲存欄位清單並發布 Query；公共播放尚未核准。",
+    MANAGER_PUBLIC_DISPLAY_VERSION_CONFLICT: "公共播放審查版本已變更，請重新載入並確認。",
+    MANAGER_PUBLIC_DISPLAY_CONFIRMATION_REQUIRED: "必須確認目前 SQL 所有允許的查詢條件及輸出均適合公共顯示。",
+    MANAGER_PUBLIC_DISPLAY_EVIDENCE_INVALID: "公共播放核准紀錄不完整，已停止放行。",
     MANAGER_APPROVAL_UNAVAILABLE: "安全核准未完成，既有權限與遮蔽保護維持不變。",
   };
   res.setHeader("Cache-Control", "no-store");
@@ -96,7 +104,7 @@ export function createDatasetManagementApprovalRouter() {
       const manager = await requireManager(req.header("Authorization"));
       const id = idSchema.parse(req.params.id);
       const usage = await readUsage(id);
-      let playback: { status: "APPROVED" | "UNAPPROVED" | "STALE" | "BLOCKED"; permittedColumns: number; message: string } =
+      let playback: { status: "APPROVED" | "UNAPPROVED" | "STALE" | "BLOCKED"; permittedColumns: number; message: string; managerReview?:ManagerPublicDisplayState } =
         { status: "BLOCKED", permittedColumns: 0, message: "公共顯示政策管理未開啟或安全條件尚未具備。" };
       if (env.DATASET_PUBLIC_DISPLAY_MANAGEMENT && usage.active) {
         try {
@@ -107,8 +115,18 @@ export function createDatasetManagementApprovalRouter() {
             state.status === "CONFIRMED" && count > 0 ? "APPROVED" : "UNAPPROVED",
             permittedColumns: state.status === "CONFIRMED" ? count : 0,
             message: state.status === "STALE" ? "資料定義或政策已變動，需重新核准。" : "" };
-        } catch {
+        } catch(error) {
           playback = { status: "BLOCKED", permittedColumns: 0, message: "安全政策尚未完成，不能核准播放。" };
+          // No fallback on corrupt policies, schema, permission or DB failures.
+          if(error instanceof DatasetDisplayError&&error.code==="DATASET_DISPLAY_SENSITIVITY_REQUIRED"&&manager.permissions.includes("EXECUTE_QUERY")&&!manager.pinSession){
+           try{
+            const review=await managerPublicDisplayRepository.get(id,tx=>requireManager(req.header("Authorization"),tx));
+            playback={status:review.status,permittedColumns:review.status==="APPROVED"?review.columns.length:0,
+             message:review.status==="APPROVED"?"已獨立核准公共播放；裝置與 Query 權限仍須通過驗證。":review.status==="STALE"?"SQL、來源、欄位或發布版本已變更，需重新審查。":"請確認整份 SQL 輸出適合公共顯示，再獨立核准播放。",managerReview:review};
+           }catch(e){
+            if(e instanceof QueryDeliveryError&&e.code==="MANAGER_PUBLIC_DISPLAY_NOT_READY")playback.message="請先完成 Dataset 使用核准、儲存欄位清單並發布 Query。";
+           }
+          }
         }
       }
       let previewSafety: DatasetPreviewSafetyState | { status: "MANAGER_APPROVED"; code: "MANAGER_APPROVED"; message: string } =
@@ -198,6 +216,17 @@ export function createDatasetManagementApprovalRouter() {
       if (tx) try { await tx.rollback(); } catch { /* Preserve the original error. */ }
       respondError(res, e);
     }
+  });
+
+  router.put("/:id/management-approval/manager-public-playback",async(req,res)=>{
+    res.setHeader("Cache-Control","no-store");
+    try{
+     if(!env.DATASET_PUBLIC_DISPLAY_MANAGEMENT)throw new ApprovalError("DATASET_DISPLAY_MANAGEMENT_DISABLED",503);
+     const id=idSchema.parse(req.params.id),input=managerPlaybackSchema.parse(req.body);
+     const actor=(tx:sql.Transaction)=>requireManager(req.header("Authorization"),tx);
+     const state=await managerPublicDisplayRepository.save(id,actor,input);
+     res.json({status:state.status,permittedColumns:state.status==="APPROVED"?state.columns.length:0});
+    }catch(e){respondError(res,e);}
   });
 
   router.put("/:id/management-approval/playback", async (req, res) => {
