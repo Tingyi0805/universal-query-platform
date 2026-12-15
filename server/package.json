@@ -68,7 +68,8 @@
     },
     "@mapbox/node-pre-gyp@2.0.3": {
       "tar": "8.0.2"
-    }
+    },
+    "tedious": "20.4.1"
   },
   "packageManager": "npm@12.2.1",
   "allowScripts": {
