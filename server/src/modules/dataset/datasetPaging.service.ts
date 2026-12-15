@@ -145,11 +145,12 @@ export function createSavedDatasetPager(deps=savedPageDependencies){return async
    });
    return {...raw,columns,rows,rowCount:rows.length};
   };
-  const page=await readPage(offset,limit,Math.min(limit,Math.max(0,totalRows-offset)));
-  // Witness the bounded ordered result including the first capped-out row,
-  // but retain only the requested page. Hash type-tagged scalar values; reject
-  // unsupported LOB/object/unsafe numeric representations instead of guessing.
-  const hash=createHash("sha256"),signature=JSON.stringify(page.columns);
+  // The page and witness now derive from exactly the same ordered reads in
+  // the same read-only transaction. Retain only the requested rows and one
+  // bounded chunk. Avoid the separate, redundant page query.
+  const witnessRows=Number(exact>BigInt(ds.maxRows)?BigInt(ds.maxRows)+1n:exact);
+  const first=await readPage(0,Math.max(1,Math.min(200,witnessRows)),Math.min(200,witnessRows));
+  const hash=createHash("sha256"),signature=JSON.stringify(first.columns);
   hash.update(signature+"\\n");
   const atom=(v:unknown):unknown=>{
    if(v===null||typeof v==="string"||typeof v==="boolean")return v;
@@ -158,21 +159,21 @@ export function createSavedDatasetPager(deps=savedPageDependencies){return async
    if(Buffer.isBuffer(v))return ["binary",v.toString("base64")];
    throw new Error("HIERARCHY_WITNESS_VALUE_UNSUPPORTED");
   };
-  const encode=(row:Record<string,unknown>)=>JSON.stringify(page.columns.map(c=>atom(row[c.name])));
-  const expectedPage=page.rows.map(encode);
+  const encode=(row:Record<string,unknown>)=>JSON.stringify(first.columns.map(c=>atom(row[c.name])));
+  const pageRows:Record<string,unknown>[]=[];
   let bytes=Buffer.byteLength(signature);
-  const witnessRows=Number(exact>BigInt(ds.maxRows)?BigInt(ds.maxRows)+1n:exact);
   for(let pos=0;pos<witnessRows;pos+=200){
-   const size=Math.min(200,witnessRows-pos),chunk=await readPage(pos,size,size);
+   const size=Math.min(200,witnessRows-pos),chunk=pos===0?first:await readPage(pos,size,size);
    if(JSON.stringify(chunk.columns)!==signature)throw new Error("HIERARCHY_PAGE_INVALID");
    for(let i=0;i<chunk.rows.length;i++){
-    const encoded=encode(chunk.rows[i]!);bytes+=Buffer.byteLength(encoded)+1;
+    const row=chunk.rows[i]!,encoded=encode(row);bytes+=Buffer.byteLength(encoded)+1;
     if(bytes>16000000)throw new Error("HIERARCHY_WITNESS_CAPACITY");
-    const index=pos+i-offset;
-    if(index>=0&&index<expectedPage.length&&expectedPage[index]!==encoded)throw new Error("HIERARCHY_SOURCE_PAGE_CHANGED");
+    if(pos+i>=offset&&pos+i<Math.min(offset+limit,totalRows))pageRows.push(row);
     hash.update(encoded+"\\n");
    }
   }
+  if(pageRows.length!==Math.min(limit,Math.max(0,totalRows-offset)))throw new Error("HIERARCHY_PAGE_INVALID");
+  const page={...first,rows:pageRows,rowCount:pageRows.length};
   remaining();
   const sourceWitness=`${exact}:${hash.digest("hex")}`;
   if(plan.expectedWitness&&plan.expectedWitness!==sourceWitness)throw new Error("HIERARCHY_SOURCE_PAGE_CHANGED");
