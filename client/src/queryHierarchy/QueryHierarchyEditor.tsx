@@ -6,6 +6,33 @@ type Node={id:string;queryId:number;layout:"TABLE"|"CARDS"|"DETAIL"|"MASTER_DETA
 type Edge={id:string;from:string;to:string;label:string;trigger:"ROW"|"COLUMN"|"MORE";column?:string;panelHeight?:number;display:"PAGE"|"PANEL"|"MODAL";bindings:{field:string;parameter:string;type:string}[]};
 type Graph={version:1;root:string;nodes:Node[];edges:Edge[]};
 type Options={columns:{name:string;label:string;canBind:boolean}[];parameters:{name:string;dataType:string;controlType:string}[]};
+function configurationIssues(graph:Graph,options:Record<number,Options>,nameOf:(id:string)=>string):string[]{
+ const issues:string[]=[];
+ for(const n of graph.nodes){
+  const name=nameOf(n.id),meta=options[n.queryId],out=graph.edges.filter(e=>e.from===n.id);
+  if(!meta){issues.push(`${name}：尚未讀取欄位及參數設定。`);continue;}
+  const allowed=new Set(meta.columns.filter(c=>c.canBind).map(c=>c.name));
+  if(!n.orderBy.length||n.orderBy.some(k=>!allowed.has(k)))issues.push(`${name}：請選擇有效的伺服器排序鍵。`);
+  if(n.layout==="MASTER_DETAIL"){
+   if(!out.length)issues.push(`${name}：主從式連動至少需要一組子查詢。`);
+   if(out.length>4)issues.push(`${name}：主從式連動最多四組子查詢。`);
+   if(new Set(out.map(e=>e.to)).size!==out.length)issues.push(`${name}：主從式連動的明細不可重複。`);
+   for(const e of out)if(graph.edges.some(child=>child.from===e.to)||graph.nodes.find(child=>child.id===e.to)?.layout==="MASTER_DETAIL")issues.push(`${name} → ${nameOf(e.to)}：明細必須為末層，不可再包含主從式連動或子查詢。`);
+  }
+  for(const e of out){
+   const label=`${name} → ${nameOf(e.to)}`,child=graph.nodes.find(x=>x.id===e.to),target=child?options[child.queryId]:undefined;
+   if(!e.label.trim())issues.push(`${label}：請輸入操作名稱。`);
+   if(e.trigger==="COLUMN"&&(!e.column||!allowed.has(e.column)))issues.push(`${label}：請選擇有效的觸發欄位。`);
+   if(!target){issues.push(`${label}：尚未取得子查詢參數。`);continue;}
+   for(const p of target.parameters){
+    const matches=e.bindings.filter(b=>b.parameter===p.name);
+    if(matches.length!==1||matches[0]!.type!==p.dataType||!allowed.has(matches[0]!.field))issues.push(`${label}：請完成 ${p.name} 的有效參數映射。`);
+   }
+   if(e.bindings.some(b=>!target.parameters.some(p=>p.name===b.parameter)))issues.push(`${label}：參數定義已異動，請重新載入並確認映射。`);
+  }
+ }
+ return [...new Set(issues)];
+}
 export function QueryHierarchyEditor({queryId}:{queryId:number}){
  const {accessToken}=useAuth(),[graph,setGraph]=useState<Graph|null>(null),[revision,setRevision]=useState<string|null>(null),[queries,setQueries]=useState<{id:number;name:string}[]>([]);
  const [options,setOptions]=useState<Record<number,Options>>({}),[parent,setParent]=useState("root"),[child,setChild]=useState(""),[message,setMessage]=useState(""),[busy,setBusy]=useState(false);
@@ -31,11 +58,18 @@ export function QueryHierarchyEditor({queryId}:{queryId:number}){
  }catch{if(live.current!==identity)return;setMessage("子層不可用，請確認已發布、執行權限、平面 Report 欄位與既有參數型別；不支援 MULTISELECT 映射。");}finally{if(live.current===identity)setBusy(false);}}
  const patchNode=(id:string,p:Partial<Node>)=>graph&&setGraph({...graph,nodes:graph.nodes.map(n=>n.id===id?{...n,...p}:n)});
  const patchEdge=(id:string,p:Partial<Edge>)=>graph&&setGraph({...graph,edges:graph.edges.map(e=>e.id===id?{...e,...p}:e)});
- async function save(){if(!graph||!revision)return;setBusy(true);setMessage("");try{
+ async function save(){if(!graph||!revision||busy)return;const issues=configurationIssues(graph,options,nameOf);if(issues.length){setMessage("請先修正下方設定問題。");return;}setBusy(true);setMessage("");try{
   const result=await apiRequest<{revision:string}>(base+"/configuration",{method:"PUT",body:JSON.stringify({graph,expectedRevision:revision})},accessToken);if(live.current!==identity)return;setRevision(result.revision);setMessage("多層設定與稽核已儲存；Runtime 每層仍會重新驗權。");
- }catch{if(live.current!==identity)return;setRevision(null);setMessage("未確認儲存成功。可能為 CAS／權限／政策／映射衝突，請重新選取 Query 載入；不會自動重送。");}finally{if(live.current===identity)setBusy(false);}}
+ }catch(error){if(live.current!==identity)return;setRevision(null);
+  const failure=error as {code?:string;requestId?:string};
+  const code=typeof failure?.code==="string"&&/^[A-Z_0-9]{1,100}$/.test(failure.code)?failure.code:"";
+  const requestId=typeof failure?.requestId==="string"&&/^[a-zA-Z0-9_-]{1,100}$/.test(failure.requestId)?failure.requestId:"";
+  const reason:Record<string,string>={HIERARCHY_MASTER_PANELS_INVALID:"主從式連動須有 1 至 4 組獨立末層明細。",HIERARCHY_PARAMETER_MAPPING_INVALID:"參數映射不完整或不符合子查詢定義。",HIERARCHY_MASKED_OR_HIDDEN_KEY:"排序或映射欄位不符合目前欄位授權。",HIERARCHY_AUTHORIZATION_CHANGED:"查詢授權或版本已異動。",HIERARCHY_GRAPH_INVALID:"多層查詢架構或設定不正確。"};
+  setMessage(`未確認儲存成功。${reason[code]??"請確認設定、版本及權限。"}${code?`（${code}）`:""}${requestId?` Request ID: ${requestId}`:""} 請重新載入確認；不會自動重送。`);
+ }finally{if(live.current===identity)setBusy(false);}}
  const movePanel=(id:string,direction:number)=>{if(!graph)return;const edge=graph.edges.find(e=>e.id===id);if(!edge)return;const siblings=graph.edges.map((e,i)=>({e,i})).filter(x=>x.e.from===edge.from);const position=siblings.findIndex(x=>x.e.id===id),target=siblings[position+direction];if(!target)return;const edges=[...graph.edges],from=siblings[position]!.i;[edges[from],edges[target.i]]=[edges[target.i]!,edges[from]!];setGraph({...graph,edges});};
  const nameOf=(id:string)=>{const node=graph?.nodes.find(n=>n.id===id);return node?(queries.find(q=>q.id===node.queryId)?.name??`Query ${node.queryId}`):id;};
+ const issues=graph?configurationIssues(graph,options,nameOf):[];
  return <section className="hierarchy-editor">
   <div className="hierarchy-heading section-title">
    <div><h2>第二階段：多層查詢設定</h2><p>設定各層查詢版型、分頁方式與父子參數關聯。每層 Query 皆須已發佈並通過權限與稽核驗證。</p></div>
@@ -83,7 +117,8 @@ export function QueryHierarchyEditor({queryId}:{queryId:number}){
      <div className="hierarchy-edge-actions"><button className="secondary-button hierarchy-remove-button" type="button" onClick={()=>{const edges=graph.edges.filter(e=>e.id!==edge.id),keep=new Set([graph.root]);let previous=0;while(keep.size!==previous){previous=keep.size;for(const e of edges)if(keep.has(e.from))keep.add(e.to);}setGraph({...graph,nodes:graph.nodes.filter(n=>keep.has(n.id)),edges:edges.filter(e=>keep.has(e.from)&&keep.has(e.to))});setParent(graph.root);}}>移除此關聯</button></div>
     </fieldset>;})}</div>
    </div>
-   <div className="hierarchy-save-bar"><p className="hierarchy-hint">儲存設定後，每層查詢仍會依目前的權限與版本重新驗證。</p><button className="primary-button" type="button" disabled={busy||revision===null} onClick={()=>void save()}>儲存多層查詢設定</button></div>
+   {issues.length>0&&<section className="form-error" aria-label="多層查詢設定檢查"><strong>尚有設定待完成</strong><ul>{issues.map(issue=><li key={issue}>{issue}</li>)}</ul></section>}
+    <div className="hierarchy-save-bar"><p className="hierarchy-hint">{busy?"正在處理設定，請勿重複提交。":"儲存設定後，每層查詢仍會依目前的權限與版本重新驗證。"}</p><button className="primary-button" type="button" disabled={busy||revision===null||issues.length>0} onClick={()=>void save()}>{busy?"處理中…":"儲存多層查詢設定"}</button></div>
   </>}
  </section>;
 }
