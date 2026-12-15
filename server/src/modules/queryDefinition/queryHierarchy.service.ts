@@ -20,6 +20,11 @@ type MasterPageState={page:number;witness:NonNullable<Frame["witness"]>;evidence
 type Context={root:number;owner:string;savedRevision:string;graph:HierarchyGraph;expires:number;stack:Frame[];rows:Map<string,Record<string,unknown>>;
  bindings:Record<string,string>;evidence:Map<string,string>;busy:boolean;bytes:number;pagePolicy:DevicePagePolicy;masterSelection?:{rowRef:string;panels:Map<string,MasterPageState>}};
 type Meta={ipAddress:string|null;userAgent:string|null};
+// Prefer one bounded page for small leaf results. A fixed workstation policy
+// still wins, and larger results remain pageable rather than being discarded.
+function layerPageSize(policy:DevicePagePolicy,node:HierarchyGraph["nodes"][number],requested?:number){
+ return node.singlePageMode&&policy.mode!=="FIXED"?100:effectivePageSize(policy,node.pageSize,requested);
+}
 function approvedReportKeys(c:HierarchyOpen){
  return ("receipt" in c?c.reports:deliveryReportColumns(c.snapshot.policy,c.reports)).map(r=>({...r,canFilter:"receipt" in c?c.receipt.approval.columns.includes(r.columnName):c.snapshot.policy.rules.some(p=>p.columnName===r.columnName&&p.mode==="NONE")}));
 }
@@ -112,12 +117,12 @@ export function createQueryHierarchyService(deps=hierarchyServiceDependencies,mo
      const ancestorSearch=parent.controls.search?{column:selectAncestor(parent.controls.search.column),text:parent.controls.search.text}:null;
      const ancestorSort=parent.controls.sort?{column:selectAncestor(parent.controls.sort.column),direction:parent.controls.sort.direction}:null;
      if(parent.witness.controls!==hash([ancestorSearch,ancestorSort]))throw new QueryDeliveryError("HIERARCHY_SOURCE_PAGE_CHANGED");
-     const verified=await deps.page(ancestor.c,parent.values,{...parent.controls,pageSize:effectivePageSize(c.pagePolicy,ancestorNode.pageSize,parent.controls.pageSize),orderBy:ancestorNode.orderBy,orderDirections:ancestorNode.orderDirections,search:ancestorSearch,sort:ancestorSort,expectedWitness:parent.witness.source});
+     const verified=await deps.page(ancestor.c,parent.values,{...parent.controls,pageSize:layerPageSize(c.pagePolicy,ancestorNode,parent.controls.pageSize),orderBy:ancestorNode.orderBy,orderDirections:ancestorNode.orderDirections,search:ancestorSearch,sort:ancestorSort,expectedWitness:parent.witness.source});
      if(verified.sourceWitness!==parent.witness.source)throw new QueryDeliveryError("HIERARCHY_SOURCE_PAGE_CHANGED");
     }
    }
    const controlKey=hash([search,sort]),expectedWitness=!refresh&&frame.witness?.controls===controlKey?frame.witness.source:undefined;
-   const pageSize=effectivePageSize(c.pagePolicy,node.pageSize,frame.controls.pageSize);
+   const pageSize=layerPageSize(c.pagePolicy,node,frame.controls.pageSize);
    const fetchPage=()=>deps.page(state.c,frame.values,{...frame.controls,pageSize,orderBy:node.orderBy,orderDirections:node.orderDirections,search,sort,expectedWitness});
    let output:Awaited<ReturnType<typeof deps.page>>;
    try{output=await fetchPage();}catch(error){
@@ -143,7 +148,7 @@ export function createQueryHierarchyService(deps=hierarchyServiceDependencies,mo
    await deps.finalizeDeliveryAudit(audit,{rowCount:result.rows.length,durationMs:deps.now()-started},final);await final();
    c.stack=stack;c.rows=refs;c.bytes=bytes;c.masterSelection=undefined;
    return {contextId:id,expiresAtUtc:new Date(c.expires).toISOString(),depth:stack.length,trail:stack.map(f=>f.node===node.id?state.c.query.name:checked.get(f.node)!.c.query.name),
-    controls:frame.controls,pageSizeFixed:c.pagePolicy.mode==="FIXED",query:{name:state.c.query.name,code:state.c.query.code},layout:node.layout,masterWidth:node.masterWidth,result,pagination:output.pagination,columns:state.columns.map(r=>({key:r.key,name:r.columnName,label:r.displayLabel,canFilter:r.canFilter,alignment:r.alignment})),rowRefs,
+    controls:frame.controls,pageSizeFixed:c.pagePolicy.mode==="FIXED"||node.singlePageMode===true,...(node.singlePageMode?{singlePageMode:true}:{}),query:{name:state.c.query.name,code:state.c.query.code},layout:node.layout,masterWidth:node.masterWidth,result,pagination:output.pagination,columns:state.columns.map(r=>({key:r.key,name:r.columnName,label:r.displayLabel,canFilter:r.canFilter,alignment:r.alignment})),rowRefs,
     actions:c.graph.edges.filter(e=>e.from===node.id).map(e=>({id:e.id,label:e.label,trigger:e.trigger,display:e.display,panelHeight:e.panelHeight,columnKey:e.column?state.columns.find(r=>r.columnName===e.column)!.key:null})),disclosureId:output.disclosureId};
   }catch(e){contexts.delete(id);if(audit)await deps.completeAuditFailure(audit,{errorCode:"HIERARCHY_DELIVERY_REJECTED"}).catch(()=>undefined);throw e;}
  }
@@ -187,7 +192,7 @@ export function createQueryHierarchyService(deps=hierarchyServiceDependencies,mo
     const witness=child.stack.at(-1)?.witness,evidence=child.evidence.get(edge.to);
     if(!witness||!evidence||view.pagination.page!==page)throw new QueryDeliveryError("HIERARCHY_MASTER_PAGE_INVALID",503);
     nextPages.set(edge.id,{page,witness,evidence});
-    panels.push({id:edge.id,label:edge.label,query:view.query,layout:view.layout,result:view.result,columns:view.columns,pagination:view.pagination});
+    panels.push({id:edge.id,label:edge.label,query:view.query,layout:view.layout,result:view.result,columns:view.columns,pagination:view.pagination,...(view.singlePageMode?{singlePageMode:true}:{})});
     if(Buffer.byteLength(JSON.stringify(panels))>2000000)throw new QueryDeliveryError("HIERARCHY_CAPACITY",503);
    }
    // A later panel failure, cancellation or authorization drift invalidates the
@@ -224,9 +229,9 @@ export function createQueryHierarchyService(deps=hierarchyServiceDependencies,mo
    if(action.kind==="BACK"){if(stack.length<2)throw new QueryDeliveryError("HIERARCHY_NO_PARENT",400);stack.pop();}
    else if(action.kind==="PAGE"){
     const frame=stack.at(-1)!,node=c.graph.nodes.find(n=>n.id===frame.node)!;
-    const next=hierarchyPageSchema.parse(action.controls),oldSize=effectivePageSize(c.pagePolicy,node.pageSize,frame.controls.pageSize);
+    const next=hierarchyPageSchema.parse(action.controls),oldSize=layerPageSize(c.pagePolicy,node,frame.controls.pageSize);
     const requested=c.pagePolicy.mode==="FIXED"?undefined:next.pageSize??frame.controls.pageSize;
-    const newSize=effectivePageSize(c.pagePolicy,node.pageSize,requested);
+    const newSize=layerPageSize(c.pagePolicy,node,requested);
     stack[stack.length-1]={...frame,controls:{...next,page:newSize===oldSize?next.page:1,pageSize:requested}};
    }
    else if(action.kind==="NAVIGATE"){const edge=c.graph.edges.find(e=>e.id===action.edge&&e.from===stack.at(-1)!.node),row=c.rows.get(action.rowRef??"");
