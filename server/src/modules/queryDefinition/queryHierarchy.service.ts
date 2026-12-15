@@ -98,13 +98,13 @@ export function createQueryHierarchyService(deps=hierarchyServiceDependencies,mo
      const ancestorSearch=parent.controls.search?{column:selectAncestor(parent.controls.search.column),text:parent.controls.search.text}:null;
      const ancestorSort=parent.controls.sort?{column:selectAncestor(parent.controls.sort.column),direction:parent.controls.sort.direction}:null;
      if(parent.witness.controls!==hash([ancestorSearch,ancestorSort]))throw new QueryDeliveryError("HIERARCHY_SOURCE_PAGE_CHANGED");
-     const verified=await deps.page(ancestor.c,parent.values,{...parent.controls,pageSize:effectivePageSize(c.pagePolicy,ancestorNode.pageSize,parent.controls.pageSize),orderBy:ancestorNode.orderBy,search:ancestorSearch,sort:ancestorSort,expectedWitness:parent.witness.source});
+     const verified=await deps.page(ancestor.c,parent.values,{...parent.controls,pageSize:effectivePageSize(c.pagePolicy,ancestorNode.pageSize,parent.controls.pageSize),orderBy:ancestorNode.orderBy,orderDirections:ancestorNode.orderDirections,search:ancestorSearch,sort:ancestorSort,expectedWitness:parent.witness.source});
      if(verified.sourceWitness!==parent.witness.source)throw new QueryDeliveryError("HIERARCHY_SOURCE_PAGE_CHANGED");
     }
    }
    const controlKey=hash([search,sort]),expectedWitness=!refresh&&frame.witness?.controls===controlKey?frame.witness.source:undefined;
    const pageSize=effectivePageSize(c.pagePolicy,node.pageSize,frame.controls.pageSize);
-   const fetchPage=()=>deps.page(state.c,frame.values,{...frame.controls,pageSize,orderBy:node.orderBy,search,sort,expectedWitness});
+   const fetchPage=()=>deps.page(state.c,frame.values,{...frame.controls,pageSize,orderBy:node.orderBy,orderDirections:node.orderDirections,search,sort,expectedWitness});
    let output:Awaited<ReturnType<typeof deps.page>>;
    try{output=await fetchPage();}catch(error){
     if(!refresh||frame.controls.page===1||!(error instanceof Error)||error.message!=="HIERARCHY_PAGE_OUT_OF_RANGE")throw error;
