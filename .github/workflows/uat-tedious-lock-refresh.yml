@@ -1,0 +1,36 @@
+name: UQP isolated dependency lock refresh
+on:
+  push:
+    branches: [chore/uqp-uat-tedious-lock-refresh-20261215]
+permissions:
+  contents: read
+jobs:
+  resolve-lock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.1
+      - run: npm install --global npm@12.2.1
+      - name: Resolve minimum patched driver without scripts
+        run: |
+          npm pkg set overrides.tedious=20.4.1
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          node --input-type=module -e 'import fs from "node:fs"; const l=JSON.parse(fs.readFileSync("package-lock.json","utf8")); if(l.packages["node_modules/tedious"].version!=="20.4.1")throw Error("unexpected version");'
+          git diff -- package.json package-lock.json
+          npm audit --omit=dev --audit-level=low
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: uqp-driver-lock-review-only
+          path: |
+            server/package.json
+            server/package-lock.json
+          retention-days: 3
