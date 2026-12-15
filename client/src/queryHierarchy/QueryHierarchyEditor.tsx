@@ -2,17 +2,21 @@ import {useEffect,useRef,useState} from "react";
 import {apiRequest} from "../api/client";
 import {useAuth} from "../auth/AuthContext";
 import "./hierarchy.css";
-type Node={id:string;queryId:number;layout:"TABLE"|"CARDS"|"DETAIL"|"MASTER_DETAIL";masterWidth?:number;pageSize:number;orderBy:string[];orderDirections?:("ASC"|"DESC")[]};
+type Node={id:string;queryId:number;layout:"TABLE"|"CARDS"|"DETAIL"|"MASTER_DETAIL";masterWidth?:number;pageSize:number;orderBy:string[];orderDirections?:("ASC"|"DESC")[];hiddenMappingKeys?:string[];hiddenSortKeys?:string[]};
 type Edge={id:string;from:string;to:string;label:string;trigger:"ROW"|"COLUMN"|"MORE";column?:string;panelHeight?:number;display:"PAGE"|"PANEL"|"MODAL";bindings:{field:string;parameter:string;type:string}[]};
 type Graph={version:1;root:string;nodes:Node[];edges:Edge[]};
-type Options={columns:{name:string;label:string;canBind:boolean}[];parameters:{name:string;dataType:string;controlType:string}[]};
+type Options={columns:{name:string;label:string;canBind:boolean;isVisible?:boolean}[];parameters:{name:string;dataType:string;controlType:string}[]};
+const canUseKey=(n:Node,c:Options["columns"][number],purpose:"sort"|"map"|"trigger")=>c.canBind&&(c.isVisible!==false||(purpose==="sort"?n.hiddenSortKeys?.includes(c.name):purpose==="map"?n.hiddenMappingKeys?.includes(c.name):false)===true);
 function configurationIssues(graph:Graph,options:Record<number,Options>,nameOf:(id:string)=>string):string[]{
  const issues:string[]=[];
  for(const n of graph.nodes){
   const name=nameOf(n.id),meta=options[n.queryId],out=graph.edges.filter(e=>e.from===n.id);
   if(!meta){issues.push(`${name}：尚未讀取欄位及參數設定。`);continue;}
-  const allowed=new Set(meta.columns.filter(c=>c.canBind).map(c=>c.name));
-  if(!n.orderBy.length||n.orderBy.some(k=>!allowed.has(k)))issues.push(`${name}：請選擇有效的伺服器排序鍵。`);
+  const allowed=new Set(meta.columns.filter(c=>canUseKey(n,c,"map")).map(c=>c.name));
+  const sortAllowed=new Set(meta.columns.filter(c=>canUseKey(n,c,"sort")).map(c=>c.name));
+  const triggerAllowed=new Set(meta.columns.filter(c=>canUseKey(n,c,"trigger")).map(c=>c.name));
+  if([...(n.hiddenMappingKeys??[]),...(n.hiddenSortKeys??[])].some(k=>!meta.columns.some(c=>c.name===k&&c.canBind&&c.isVisible===false)))issues.push(`${name}：隱藏欄位授權已變更，請取消不再適用的設定。`);
+  if(!n.orderBy.length||n.orderBy.some(k=>!sortAllowed.has(k)))issues.push(`${name}：請選擇有效的伺服器排序鍵。`);
   if(n.layout==="MASTER_DETAIL"){
    if(!out.length)issues.push(`${name}：主從式連動至少需要一組子查詢。`);
    if(out.length>4)issues.push(`${name}：主從式連動最多四組子查詢。`);
@@ -22,7 +26,7 @@ function configurationIssues(graph:Graph,options:Record<number,Options>,nameOf:(
   for(const e of out){
    const label=`${name} → ${nameOf(e.to)}`,child=graph.nodes.find(x=>x.id===e.to),target=child?options[child.queryId]:undefined;
    if(!e.label.trim())issues.push(`${label}：請輸入操作名稱。`);
-   if(e.trigger==="COLUMN"&&(!e.column||!allowed.has(e.column)))issues.push(`${label}：請選擇有效的觸發欄位。`);
+   if(e.trigger==="COLUMN"&&(!e.column||!triggerAllowed.has(e.column)))issues.push(`${label}：請選擇有效的觸發欄位。`);
    if(!target){issues.push(`${label}：尚未取得子查詢參數。`);continue;}
    for(const p of target.parameters){
     const matches=e.bindings.filter(b=>b.parameter===p.name);
@@ -54,7 +58,7 @@ export function QueryHierarchyEditor({queryId}:{queryId:number}){
   const nodeId=graph.nodes.find(n=>n.queryId===query)?.id??`q${query}`;
   setGraph({...graph,nodes:graph.nodes.some(n=>n.id===nodeId)?graph.nodes:[...graph.nodes,{id:nodeId,queryId:query,layout:"TABLE",pageSize:20,orderBy:[]}],
    edges:[...graph.edges,{id:`edge${Date.now().toString(36)}`,from:parent,to:nodeId,label:"查看明細",trigger:"MORE",display:"PAGE",bindings:meta.parameters.map(p=>({field:"",parameter:p.name,type:p.dataType}))}]});
-  setMessage("請選擇每層排序鍵及完整映射；只能綁定已明確允許原始顯示的欄位。");
+  setMessage("請選擇每層排序鍵及完整映射；只能綁定已通過資料政策的欄位；隱藏欄位須另行確認用途。");
  }catch{if(live.current!==identity)return;setMessage("子層不可用，請確認已發布、執行權限、平面 Report 欄位與既有參數型別；不支援 MULTISELECT 映射。");}finally{if(live.current===identity)setBusy(false);}}
  const patchNode=(id:string,p:Partial<Node>)=>graph&&setGraph({...graph,nodes:graph.nodes.map(n=>n.id===id?{...n,...p}:n)});
  const patchEdge=(id:string,p:Partial<Edge>)=>graph&&setGraph({...graph,edges:graph.edges.map(e=>e.id===id?{...e,...p}:e)});
@@ -87,14 +91,22 @@ export function QueryHierarchyEditor({queryId}:{queryId:number}){
       {n.layout==="MASTER_DETAIL"&&<><p className="hierarchy-wide field-hint">點選左側一筆資料，同步顯示 1 至 4 組子查詢。子查詢須為末層；順序、名稱、大小與參數映射在下方設定。</p><label>左側清單寬度（%）<select aria-label={`${n.id} 左側清單寬度`} value={n.masterWidth??30} onChange={e=>patchNode(n.id,{masterWidth:Number(e.target.value)})}>{[25,30,35,40,45,50,55,60].map(v=><option key={v} value={v}>{v}%</option>)}</select></label></>}
       <label>每頁筆數<input aria-label={`${n.id} 每頁筆數`} type="number" min={1} max={100} value={n.pageSize} onChange={e=>patchNode(n.id,{pageSize:Number(e.target.value)})}/></label>
       <div className="hierarchy-wide">
+       {(options[n.queryId]?.columns.some(c=>c.isVisible===false)||n.hiddenMappingKeys?.length||n.hiddenSortKeys?.length)?<div>
+        <strong>隱藏欄位伺服器用途</strong>
+        <p className="field-hint">只允許目前資料政策已核准的原始欄位。勾選不會將欄位顯示於查詢畫面。</p>
+        {[...new Set([...(options[n.queryId]?.columns.filter(c=>c.isVisible===false).map(c=>c.name)??[]),...(n.hiddenMappingKeys??[]),...(n.hiddenSortKeys??[])])].map(k=>{const candidate=options[n.queryId]?.columns.find(c=>c.name===k&&c.canBind&&c.isVisible===false);return <div className="hierarchy-fields" key={k}>
+         <span>{candidate?.label??k}（隱藏）</span>
+         {(["hiddenMappingKeys","hiddenSortKeys"] as const).map(purpose=><label key={purpose}><input type="checkbox" checked={n[purpose]?.includes(k)??false} disabled={!candidate&&!n[purpose]?.includes(k)||!n[purpose]?.includes(k)&&(n[purpose]?.length??0)>=(purpose==="hiddenSortKeys"?8:100)} onChange={e=>patchNode(n.id,{[purpose]:e.target.checked?[...(n[purpose]??[]),k]:(n[purpose]??[]).filter(v=>v!==k)})}/>{purpose==="hiddenMappingKeys"?"允許參數映射":"允許排序"}</label>)}
+        </div>;})}
+       </div>:null}
        <strong>伺服器組合排序鍵</strong>
        <p className="field-hint">依序排序（最多 8 欄）；組合鍵須能唯一識別每筆紀錄。舊設定未指定方向時維持 ASC。</p>
        {n.orderBy.map((key,index)=><div className="hierarchy-fields" key={index}>
-        <label>第 {index+1} 欄<select aria-label={`${n.id} 排序鍵 ${index+1}`} value={key} onChange={e=>patchNode(n.id,{orderBy:n.orderBy.map((v,i)=>i===index?e.target.value:v)})}><option value="">請選擇穩定鍵</option>{options[n.queryId]?.columns.filter(c=>c.canBind&&(!n.orderBy.includes(c.name)||c.name===key)).map(c=><option key={c.name} value={c.name}>{c.label}</option>)}</select></label>
+        <label>第 {index+1} 欄<select aria-label={`${n.id} 排序鍵 ${index+1}`} value={key} onChange={e=>patchNode(n.id,{orderBy:n.orderBy.map((v,i)=>i===index?e.target.value:v)})}><option value="">請選擇穩定鍵</option>{options[n.queryId]?.columns.filter(c=>canUseKey(n,c,"sort")&&(!n.orderBy.includes(c.name)||c.name===key)).map(c=><option key={c.name} value={c.name}>{c.label}</option>)}</select></label>
         <label>方向<select aria-label={`${n.id} 排序方向 ${index+1}`} value={n.orderDirections?.[index]??"ASC"} onChange={e=>patchNode(n.id,{orderDirections:n.orderBy.map((_,i)=>i===index?e.target.value as "ASC"|"DESC":n.orderDirections?.[i]??"ASC")})}><option value="ASC">ASC（小到大）</option><option value="DESC">DESC（大到小）</option></select></label>
         <button type="button" className="secondary-button" onClick={()=>patchNode(n.id,{orderBy:n.orderBy.filter((_,i)=>i!==index),orderDirections:n.orderBy.length>1?n.orderBy.map((_,i)=>n.orderDirections?.[i]??"ASC").filter((_,i)=>i!==index):undefined})}>移除排序鍵</button>
        </div>)}
-       {n.orderBy.length<8&&<label>新增排序鍵<select aria-label={`${n.id} 新增排序鍵`} value="" onChange={e=>{if(e.target.value)patchNode(n.id,{orderBy:[...n.orderBy,e.target.value],orderDirections:[...n.orderBy.map((_,i)=>n.orderDirections?.[i]??"ASC"),"ASC"]});}}><option value="">請選擇欄位</option>{options[n.queryId]?.columns.filter(c=>c.canBind&&!n.orderBy.includes(c.name)).map(c=><option key={c.name} value={c.name}>{c.label}</option>)}</select></label>}
+       {n.orderBy.length<8&&<label>新增排序鍵<select aria-label={`${n.id} 新增排序鍵`} value="" onChange={e=>{if(e.target.value)patchNode(n.id,{orderBy:[...n.orderBy,e.target.value],orderDirections:[...n.orderBy.map((_,i)=>n.orderDirections?.[i]??"ASC"),"ASC"]});}}><option value="">請選擇欄位</option>{options[n.queryId]?.columns.filter(c=>canUseKey(n,c,"sort")&&!n.orderBy.includes(c.name)).map(c=><option key={c.name} value={c.name}>{c.label}</option>)}</select></label>}
       </div>
      </div>
     </fieldset>)}</div>
@@ -110,13 +122,13 @@ export function QueryHierarchyEditor({queryId}:{queryId:number}){
    <div className="hierarchy-config-section">
     <h3>父子關聯與參數映射</h3>
     {!graph.edges.length&&<p className="hierarchy-hint">尚未建立父子關聯，請先從上方新增。</p>}
-    <div className="hierarchy-edge-list">{graph.edges.map(edge=>{const n=graph.nodes.find(n=>n.id===edge.from)!;const fields=options[n.queryId]?.columns.filter(c=>c.canBind)??[];return <fieldset className="hierarchy-config-card hierarchy-edge-card" key={edge.id}>
+    <div className="hierarchy-edge-list">{graph.edges.map(edge=>{const n=graph.nodes.find(n=>n.id===edge.from)!;const fields=options[n.queryId]?.columns.filter(c=>canUseKey(n,c,"map"))??[];const triggerFields=options[n.queryId]?.columns.filter(c=>canUseKey(n,c,"trigger"))??[];return <fieldset className="hierarchy-config-card hierarchy-edge-card" key={edge.id}>
      <legend>{nameOf(edge.from)} → {nameOf(edge.to)}</legend>
      <div className="hierarchy-fields hierarchy-edge-fields">
       <label>操作名稱<input aria-label={`${edge.id} 操作名稱`} value={edge.label} onChange={e=>patchEdge(edge.id,{label:e.target.value})}/></label>
       {n.layout==="MASTER_DETAIL"?<><label>區域高度（px）<select aria-label={`${edge.id} 區域高度`} value={edge.panelHeight??360} onChange={e=>patchEdge(edge.id,{panelHeight:Number(e.target.value)})}>{[160,240,360,480,600,720,900].map(v=><option key={v} value={v}>{v}</option>)}</select></label><div className="hierarchy-panel-order"><button type="button" className="secondary-button" onClick={()=>movePanel(edge.id,-1)} disabled={graph.edges.filter(e=>e.from===edge.from)[0]?.id===edge.id}>上移區域</button><button type="button" className="secondary-button" onClick={()=>movePanel(edge.id,1)} disabled={graph.edges.filter(e=>e.from===edge.from).at(-1)?.id===edge.id}>下移區域</button></div></>:<>
       <label>觸發方式<select aria-label={`${edge.id} 觸發`} value={edge.trigger} onChange={e=>{const trigger=e.target.value as Edge['trigger'];const {column,...rest}=edge;patchEdge(edge.id,trigger==="COLUMN"?{trigger,column:fields[0]?.name??""}:{...rest,trigger,column:undefined});}}><option value="ROW">整列</option><option value="COLUMN">指定欄位</option><option value="MORE">每列更多操作</option></select></label>
-      {edge.trigger==="COLUMN"&&<label>觸發欄位<select value={edge.column??""} onChange={e=>patchEdge(edge.id,{column:e.target.value})}>{fields.map(f=><option key={f.name}>{f.name}</option>)}</select></label>}
+      {edge.trigger==="COLUMN"&&<label>觸發欄位<select value={edge.column??""} onChange={e=>patchEdge(edge.id,{column:e.target.value})}>{triggerFields.map(f=><option key={f.name}>{f.name}</option>)}</select></label>}
       <label>明細顯示<select aria-label={`${edge.id} 明細顯示`} value={edge.display} onChange={e=>patchEdge(edge.id,{display:e.target.value as Edge['display']})}><option value="PAGE">整頁</option><option value="PANEL">右側面板</option><option value="MODAL">彈出視窗</option></select></label></>}
      </div>
      {edge.bindings.length>0&&<div className="hierarchy-mapping">
