@@ -4,7 +4,7 @@ const key=z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,39}$/);
 const field=z.string().regex(/^[\p{L}_][\p{L}\p{N}_ ]{0,127}$/u);
 export const hierarchyGraphSchema=z.object({version:z.literal(1),root:key,
  nodes:z.array(z.object({id:key,queryId:z.number().int().positive().safe(),layout:z.enum(["TABLE","CARDS","DETAIL","MASTER_DETAIL"]),
-  masterWidth:z.number().int().min(25).max(60).optional(),pageSize:z.number().int().min(1).max(100),orderBy:z.array(field).min(1).max(8),orderDirections:z.array(z.enum(["ASC","DESC"])).min(1).max(8).optional()}).strict()).min(1).max(32),
+  masterWidth:z.number().int().min(25).max(60).optional(),pageSize:z.number().int().min(1).max(100),orderBy:z.array(field).min(1).max(8),orderDirections:z.array(z.enum(["ASC","DESC"])).min(1).max(8).optional(),hiddenMappingKeys:z.array(field).max(100).optional(),hiddenSortKeys:z.array(field).max(8).optional()}).strict()).min(1).max(32),
  edges:z.array(z.object({id:key,from:key,to:key,label:z.string().trim().min(1).max(80),trigger:z.enum(["ROW","COLUMN","MORE"]),
   column:field.optional(),panelHeight:z.number().int().min(160).max(900).optional(),display:z.enum(["PAGE","PANEL","MODAL"]),
   bindings:z.array(z.object({field,parameter:z.string().regex(/^[A-Z][A-Z0-9_]{0,99}$/),type:z.enum(["STRING","NUMBER","BOOLEAN","DATE","DATETIME"])}).strict()).max(100)
@@ -14,7 +14,7 @@ export function parseHierarchyGraph(value:unknown):HierarchyGraph{
  const p=hierarchyGraphSchema.safeParse(value);if(!p.success)throw new QueryDeliveryError("HIERARCHY_GRAPH_INVALID",400);
  const g=p.data,names=new Set(g.nodes.map(n=>n.id));
  if(names.size!==g.nodes.length||!names.has(g.root)||new Set(g.edges.map(e=>e.id)).size!==g.edges.length)throw new QueryDeliveryError("HIERARCHY_GRAPH_INVALID",400);
- for(const n of g.nodes)if(new Set(n.orderBy).size!==n.orderBy.length||n.orderDirections&&n.orderDirections.length!==n.orderBy.length)throw new QueryDeliveryError("HIERARCHY_GRAPH_INVALID",400);
+ for(const n of g.nodes)if(new Set(n.orderBy).size!==n.orderBy.length||n.orderDirections&&n.orderDirections.length!==n.orderBy.length||new Set(n.hiddenMappingKeys??[]).size!==(n.hiddenMappingKeys??[]).length||new Set(n.hiddenSortKeys??[]).size!==(n.hiddenSortKeys??[]).length)throw new QueryDeliveryError("HIERARCHY_GRAPH_INVALID",400);
  for(const e of g.edges)if(!names.has(e.from)||!names.has(e.to)||(e.trigger==="COLUMN")!==(e.column!==undefined)||new Set(e.bindings.map(b=>b.parameter)).size!==e.bindings.length)
   throw new QueryDeliveryError("HIERARCHY_GRAPH_INVALID",400);
  const seen=new Set<string>();let walks=0;
