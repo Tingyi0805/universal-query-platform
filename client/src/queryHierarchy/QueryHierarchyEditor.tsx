@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from "react";
 import {apiRequest} from "../api/client";
 import {useAuth} from "../auth/AuthContext";
 import "./hierarchy.css";
-type Node={id:string;queryId:number;layout:"TABLE"|"CARDS"|"DETAIL"|"MASTER_DETAIL";masterWidth?:number;pageSize:number;orderBy:string[];orderDirections?:("ASC"|"DESC")[];hiddenMappingKeys?:string[];hiddenSortKeys?:string[]};
+type Node={id:string;queryId:number;layout:"TABLE"|"CARDS"|"DETAIL"|"MASTER_DETAIL";masterWidth?:number;pageSize:number;orderBy:string[];orderDirections?:("ASC"|"DESC")[];hiddenMappingKeys?:string[];hiddenSortKeys?:string[];singlePageMode?:boolean};
 type Edge={id:string;from:string;to:string;label:string;trigger:"ROW"|"COLUMN"|"MORE";column?:string;panelHeight?:number;display:"PAGE"|"PANEL"|"MODAL";bindings:{field:string;parameter:string;type:string}[]};
 type Graph={version:1;root:string;nodes:Node[];edges:Edge[]};
 type Options={columns:{name:string;label:string;canBind:boolean;isVisible?:boolean}[];parameters:{name:string;dataType:string;controlType:string}[]};
@@ -17,6 +17,7 @@ function configurationIssues(graph:Graph,options:Record<number,Options>,nameOf:(
   const triggerAllowed=new Set(meta.columns.filter(c=>canUseKey(n,c,"trigger")).map(c=>c.name));
   if([...(n.hiddenMappingKeys??[]),...(n.hiddenSortKeys??[])].some(k=>!meta.columns.some(c=>c.name===k&&c.canBind&&c.isVisible===false)))issues.push(`${name}：隱藏欄位授權已變更，請取消不再適用的設定。`);
   if(!n.orderBy.length||n.orderBy.some(k=>!sortAllowed.has(k)))issues.push(`${name}：請選擇有效的伺服器排序鍵。`);
+  if(n.singlePageMode&&(n.id===graph.root||out.length||n.layout==="MASTER_DETAIL"))issues.push(`${name}：單頁模式僅適用於末層明細。`);
   if(n.layout==="MASTER_DETAIL"){
    if(!out.length)issues.push(`${name}：主從式連動至少需要一組子查詢。`);
    if(out.length>4)issues.push(`${name}：主從式連動最多四組子查詢。`);
@@ -89,7 +90,8 @@ export function QueryHierarchyEditor({queryId}:{queryId:number}){
       <label>版型<select aria-label={`${n.id} 版型`} value={n.layout} onChange={e=>patchNode(n.id,{layout:e.target.value as Node['layout']})}><option value="TABLE">表格</option><option value="CARDS">行動卡片</option><option value="DETAIL">長文字明細</option><option value="MASTER_DETAIL">主從式連動</option></select></label>
       {n.layout==="DETAIL"&&<p className="hierarchy-wide field-hint">依已發布 Query 的顯示欄位與順序，逐筆完整呈現文字、原始換行與段落。建議每頁 1 筆病歷或報告。</p>}
       {n.layout==="MASTER_DETAIL"&&<><p className="hierarchy-wide field-hint">點選左側一筆資料，同步顯示 1 至 4 組子查詢。子查詢須為末層；順序、名稱、大小與參數映射在下方設定。</p><label>左側清單寬度（%）<select aria-label={`${n.id} 左側清單寬度`} value={n.masterWidth??30} onChange={e=>patchNode(n.id,{masterWidth:Number(e.target.value)})}>{[25,30,35,40,45,50,55,60].map(v=><option key={v} value={v}>{v}%</option>)}</select></label></>}
-      <label>每頁筆數<input aria-label={`${n.id} 每頁筆數`} type="number" min={1} max={100} value={n.pageSize} onChange={e=>patchNode(n.id,{pageSize:Number(e.target.value)})}/></label>
+      <label>每頁筆數<input aria-label={`${n.id} 每頁筆數`} type="number" min={1} max={100} disabled={n.singlePageMode===true} value={n.pageSize} onChange={e=>patchNode(n.id,{pageSize:Number(e.target.value)})}/></label>
+      {(n.singlePageMode||n.id!==graph.root&&!graph.edges.some(e=>e.from===n.id)&&n.layout!=="MASTER_DETAIL")&&<label className="hierarchy-wide"><span><input type="checkbox" checked={n.singlePageMode===true} onChange={e=>patchNode(n.id,{singlePageMode:e.target.checked})}/> 少量明細優先單頁</span><small className="field-hint">最多每頁 100 筆，超過則自動分頁；共用工作站固定分頁政策優先，Dataset 筆數上限仍有效。</small></label>}
       <div className="hierarchy-wide">
        {(options[n.queryId]?.columns.some(c=>c.isVisible===false)||n.hiddenMappingKeys?.length||n.hiddenSortKeys?.length)?<div>
         <strong>隱藏欄位伺服器用途</strong>
