@@ -760,6 +760,7 @@ export function QueryPublisherPage() {
           {form.id && !form.isArchived && (
             <ReportColumnsEditor
               queryId={form.id}
+              datasetId={selectedQuery?.datasetId}
               onChanged={() => setVersionRefreshKey((current) => current + 1)}
             />
           )}
