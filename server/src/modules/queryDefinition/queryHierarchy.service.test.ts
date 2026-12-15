@@ -297,3 +297,15 @@ test("explicit hidden mapping and sorting stay server-only; unapproved use and h
  const trigger=structuredClone(g);trigger.edges[0]!.trigger="COLUMN";trigger.edges[0]!.column="ID";await assert.rejects(f.service.validate(1,trigger,f.identity),/HIERARCHY_MASKED_OR_HIDDEN_KEY/);
  const masked=hierarchyFixture();masked.state.hidden=true;masked.state.masked=true;await assert.rejects(masked.service.validate(1,g,masked.identity),/HIERARCHY_MASKED_OR_HIDDEN_KEY/);
 });
+
+test("small leaf mode requests a bounded page, keeps larger results pageable and honors fixed PIN sizing",async()=>{
+ const f=hierarchyFixture();f.state.graph.nodes[1]!.singlePageMode=true;
+ const root:any=await f.service.create(1,"a",{},f.identity,f.meta);
+ const child:any=await f.service.act(1,root.contextId,"a",f.identity,{kind:"NAVIGATE",edge:"open",rowRef:root.rowRefs[0]},f.meta);
+ assert.equal(child.singlePageMode,true);assert.equal(child.pagination.pageSize,100);assert.equal(child.pageSizeFixed,true);
+ const g=graph();g.nodes[0]!.singlePageMode=true;assert.throws(()=>parseHierarchyGraph(g));
+ const p=hierarchyFixture();p.state.graph.nodes[1]!.singlePageMode=true;p.state.pin=true;p.state.managerApproved=true;p.state.pinApproved=true;p.state.pinPagePolicy={mode:"FIXED",pageSize:2};
+ const pr:any=await p.pinService.create(1,"a",{},p.identity,p.meta);
+ const pc:any=await p.pinService.act(1,pr.contextId,"a",p.identity,{kind:"NAVIGATE",edge:"open",rowRef:pr.rowRefs[0]},p.meta);
+ assert.equal(pc.singlePageMode,true);assert.equal(pc.pagination.pageSize,2);assert.equal(pc.pagination.totalPages,2);
+});
