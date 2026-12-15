@@ -273,3 +273,13 @@ test("PIN master paging uses current device page policy and rejects revoked pane
  f.state.pinDenied=3;
  await assert.rejects(f.pinService.master(1,r.contextId,"owner",f.identity,r.rowRefs[0],f.meta,{panelId:"open",page:1}));
 });
+
+test("configured sort directions travel with each level, including back; old graph remains compatible",async()=>{
+ const f=hierarchyFixture();f.state.managerApproved=true;f.state.graph.nodes[0]!.orderBy=["ID","NAME"];f.state.graph.nodes[0]!.orderDirections=["DESC","ASC"];f.state.graph.nodes[1]!.orderDirections=["DESC"];
+ const root:any=await f.service.create(1,"a",{},f.identity,f.meta);
+ const child:any=await f.service.act(1,root.contextId,"a",f.identity,{kind:"NAVIGATE",edge:"open",rowRef:root.rowRefs[0]},f.meta);
+ await f.service.act(1,child.contextId,"a",f.identity,{kind:"BACK"},f.meta);
+ assert.deepEqual(f.state.pages.map(p=>(p.plan as any).orderDirections),[["DESC","ASC"],["DESC"],["DESC","ASC"]]);
+ const old=graph();assert.equal(parseHierarchyGraph(old).nodes[0]!.orderDirections,undefined);
+ old.nodes[0]!.orderDirections=["ASC","DESC"];assert.throws(()=>parseHierarchyGraph(old));
+});
