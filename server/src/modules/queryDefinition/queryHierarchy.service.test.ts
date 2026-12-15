@@ -283,3 +283,17 @@ test("configured sort directions travel with each level, including back; old gra
  const old=graph();assert.equal(parseHierarchyGraph(old).nodes[0]!.orderDirections,undefined);
  old.nodes[0]!.orderDirections=["ASC","DESC"];assert.throws(()=>parseHierarchyGraph(old));
 });
+
+test("explicit hidden mapping and sorting stay server-only; unapproved use and hidden click triggers are refused",async()=>{
+ const f=hierarchyFixture();f.state.managerApproved=true;f.state.hidden=true;
+ const g=f.state.graph;g.nodes[0]!.hiddenMappingKeys=["ID"];g.nodes[0]!.hiddenSortKeys=["ID"];g.nodes[1]!.hiddenSortKeys=["ID"];
+ await f.service.validate(1,g,f.identity);
+ const options=await f.service.options(1,f.identity);assert.equal(options.columns.find(c=>c.name==="ID")?.isVisible,false);
+ const root:any=await f.service.create(1,"a",{},f.identity,f.meta);
+ assert.equal(root.result.columns.some((c:any)=>c.name==="ID"),false);assert.equal(Object.hasOwn(root.result.rows[0],"ID"),false);assert.equal(root.columns.some((c:any)=>c.name==="ID"),false);
+ const child:any=await f.service.act(1,root.contextId,"a",f.identity,{kind:"NAVIGATE",edge:"open",rowRef:root.rowRefs[0]},f.meta);
+ assert.equal(f.state.pages.at(-1)!.values.KEY,11);assert.equal(Object.hasOwn(child.result.rows[0],"ID"),false);
+ const missing=structuredClone(g);missing.nodes[0]!.hiddenMappingKeys=[];await assert.rejects(f.service.validate(1,missing,f.identity),/HIERARCHY_MASKED_OR_HIDDEN_KEY/);
+ const trigger=structuredClone(g);trigger.edges[0]!.trigger="COLUMN";trigger.edges[0]!.column="ID";await assert.rejects(f.service.validate(1,trigger,f.identity),/HIERARCHY_MASKED_OR_HIDDEN_KEY/);
+ const masked=hierarchyFixture();masked.state.hidden=true;masked.state.masked=true;await assert.rejects(masked.service.validate(1,g,masked.identity),/HIERARCHY_MASKED_OR_HIDDEN_KEY/);
+});
