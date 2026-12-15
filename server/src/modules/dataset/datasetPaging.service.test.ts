@@ -75,3 +75,15 @@ test("Oracle witnesses cap boundary and preserves metadata with no rows",async()
  const empty=await fixture(0,100,"ORACLE"),z=await empty.pager(1,{},p);
  assert.equal(z.result.rowCount,0);assert.equal(z.result.columns.length,2);assert.match(z.sourceWitness,/^0:[a-f0-9]{64}$/);
 });
+
+for(const type of ["SQLSERVER","ORACLE"] as const)test(`${type}: configured compound order and temporary sort preserve tie-break directions`,()=>{
+ const p:SavedPagePlan={...plan,orderBy:["SDATE","ID"],orderDirections:["DESC","ASC"],search:null,sort:null};
+ const quote=(n:string)=>type==="SQLSERVER"?`[${n}]`:`"${n}"`;
+ const c=compileSavedPage("SELECT SDATE, ID FROM t",type,{},p);
+ assert.ok(c.pageSql.includes(`uqp_page.${quote("SDATE")} DESC,uqp_page.${quote("ID")} ASC`));
+ if(c.consistentSql)assert.ok(c.consistentSql.includes(`uqp_rows.${quote("SDATE")} DESC,uqp_rows.${quote("ID")} ASC`));
+ const sorted=compileSavedPage("SELECT SDATE, ID FROM t",type,{},{...p,sort:{column:"ID",direction:"DESC"}});
+ assert.ok(sorted.pageSql.includes(`uqp_page.${quote("ID")} DESC,uqp_page.${quote("SDATE")} DESC`));
+ for(const orderDirections of [["DESC"],["DESC","ASC","ASC"],["DESC;DELETE","ASC"]])assert.throws(()=>compileSavedPage("SELECT SDATE, ID FROM t",type,{},{...p,orderDirections} as SavedPagePlan));
+ const legacy=compileSavedPage("SELECT SDATE, ID FROM t",type,{},{...p,orderDirections:undefined});assert.ok(legacy.pageSql.includes(`uqp_page.${quote("SDATE")} ASC,uqp_page.${quote("ID")} ASC`));
+});
