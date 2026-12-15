@@ -45,8 +45,8 @@ test("only requested DB page is fetched; never materializes the complete dataset
 });
 test("Oracle internal paging ordinal is stripped from both metadata and delivered values",async()=>{
  const f=await fixture("45",100,"ORACLE"),r=await f.pager(1,{}, {...plan,search:null,sort:null});
- assert.match(f.calls[1]!.sql,/ROW_NUMBER\(\)/);assert.equal(f.calls[1]!.binds.UQP_HP_OFFSET,10);
- assert.deepEqual(r.result.columns,[{name:"ID"},{name:"NAME"}]);assert.deepEqual(r.result.rows,Array.from({length:10},(_,i)=>({ID:11+i,NAME:"合成"})));assert.match(r.sourceWitness,/^45:[a-f0-9]{64}$/);assert.equal(f.snapshots(),1);assert.equal(f.calls.length,3);
+ assert.match(f.calls[1]!.sql,/ROW_NUMBER\(\)/);assert.equal(f.calls[1]!.binds.UQP_HP_OFFSET,0);
+ assert.deepEqual(r.result.columns,[{name:"ID"},{name:"NAME"}]);assert.deepEqual(r.result.rows,Array.from({length:10},(_,i)=>({ID:11+i,NAME:"合成"})));assert.match(r.sourceWitness,/^45:[a-f0-9]{64}$/);assert.equal(f.snapshots(),1);assert.equal(f.calls.length,2);
  assert(!JSON.stringify(r).includes("UQP_HP_ROW_NUMBER"));
 });
 test("Dataset maxRows is preserved, large COUNT stays exact and empty results still have column metadata",async()=>{
@@ -71,7 +71,7 @@ test("Oracle witness remains stable across pages and rejects changed rows or non
 test("Oracle witnesses cap boundary and preserves metadata with no rows",async()=>{
  const p={...plan,page:1,search:null,sort:null};
  const f=await fixture(45,15,"ORACLE"),r=await f.pager(1,{},p);
- assert.equal(r.pagination.totalRows,15);assert.equal(r.pagination.capped,true);assert.equal(f.calls[2]?.maxRows,16);
+ assert.equal(r.pagination.totalRows,15);assert.equal(r.pagination.capped,true);assert.equal(f.calls[1]?.maxRows,16);
  const empty=await fixture(0,100,"ORACLE"),z=await empty.pager(1,{},p);
  assert.equal(z.result.rowCount,0);assert.equal(z.result.columns.length,2);assert.match(z.sourceWitness,/^0:[a-f0-9]{64}$/);
 });
@@ -107,4 +107,13 @@ test("SQL Server permits nested analytic ordering but rejects outer ORDER BY and
  for(const source of ["WITH FUNCTION F RETURN NUMBER IS BEGIN RETURN 1; END; SELECT F FROM DUAL","WITH X AS (SELECT ID FROM T) DELETE FROM T","WITH X AS (SELECT ID FROM T) SEARCH DEPTH FIRST BY ID SET O SELECT ID FROM X","SELECT ID FROM T /* comment */","SELECT q'[x]' AS TXT, ID FROM T","SELECT ID FROM T ORDER BY ID FETCH FIRST 1 ROW ONLY","SELECT ID FROM (SELECT ID FROM T"]){
   assert.throws(()=>compileSavedPage(source,"ORACLE",{},p));
  }
+});
+
+test("Oracle retains only requested rows from bounded witness chunks, including a page crossing a chunk boundary",async()=>{
+ const f=await fixture(450,450,"ORACLE"),p={...plan,search:null,sort:null,pageSize:75,page:3};
+ const r=await f.pager(1,{},p);
+ assert.equal(r.result.rowCount,75);assert.equal(r.result.rows[0]?.ID,151);assert.equal(r.result.rows.at(-1)?.ID,225);
+ assert.deepEqual(f.calls.slice(1).map(c=>[c.binds.UQP_HP_OFFSET,c.binds.UQP_HP_LIMIT]),[[0,200],[200,200],[400,50]]);
+ const last=await f.pager(1,{}, {...p,page:6,expectedWitness:r.sourceWitness});
+ assert.equal(last.sourceWitness,r.sourceWitness);assert.equal(last.result.rows[0]?.ID,376);assert.equal(last.result.rows.at(-1)?.ID,450);
 });
