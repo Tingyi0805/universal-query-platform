@@ -63,7 +63,7 @@ if (@(Get-ChildItem -LiteralPath (Join-Path $root 'payload') -Recurse -File -For
 Write-Host "UQP_LAYOUT_TEST_HASHES_PASS:files=$($entries.Count)"
 $buildInfo = Get-Content -LiteralPath (Join-Path $root 'BUILD-INFO.json') -Raw | ConvertFrom-Json
 if ($buildInfo.commit -cnotmatch '^[a-f0-9]{40}$' -or $buildInfo.runId -notmatch '^\d+$') { throw 'PACKAGE_BUILD_ID_INVALID' }
-if ($buildInfo.sourceCommit -cne '28ae0c002188e82a99a10ea9a998bbbd72640dcd' -or $buildInfo.releaseStatus -cne 'HIERARCHY_TEST_ONLY') { throw 'TEST_BUILD_ID_MISMATCH' }
+if ($buildInfo.sourceCommit -cne 'd093a96f7d56ff8b5af42b077428d3445d1f3458' -or $buildInfo.focusedCiRun -cne '49472845615' -or $buildInfo.releaseStatus -cne 'HIERARCHY_TEST_ONLY') { throw 'TEST_BUILD_ID_MISMATCH' }
 $packageHtml = Get-Content -LiteralPath (Join-Path $root 'payload\client\dist\index.html') -Raw
 $packageAssets = @([regex]::Matches($packageHtml,'(?:src|href)="/(assets/index-[A-Za-z0-9_-]+\.(?:js|css))"') | ForEach-Object { $_.Groups[1].Value })
 if (@($packageAssets | Where-Object { $_ -like '*.js' }).Count -ne 1 -or @($packageAssets | Where-Object { $_ -like '*.css' }).Count -ne 1 -or ($packageAssets -join ',') -cne (@($buildInfo.assets) -join ',')) { throw 'PACKAGE_INDEX_ASSET_MISMATCH' }
