@@ -87,3 +87,24 @@ for(const type of ["SQLSERVER","ORACLE"] as const)test(`${type}: configured comp
  for(const orderDirections of [["DESC"],["DESC","ASC","ASC"],["DESC;DELETE","ASC"]])assert.throws(()=>compileSavedPage("SELECT SDATE, ID FROM t",type,{},{...p,orderDirections} as SavedPagePlan));
  const legacy=compileSavedPage("SELECT SDATE, ID FROM t",type,{},{...p,orderDirections:undefined});assert.ok(legacy.pageSql.includes(`uqp_page.${quote("SDATE")} ASC,uqp_page.${quote("ID")} ASC`));
 });
+
+test("Oracle paging hoists standard CTEs and preserves analytic and nested ORDER BY",()=>{
+ const source="WITH X AS (SELECT ID, SDATE, ROW_NUMBER() OVER (PARTITION BY ID ORDER BY SDATE DESC) RN FROM T WHERE ID={{KEY}}), Y AS (SELECT ID, SDATE FROM X WHERE RN=1) SELECT ID, SDATE FROM Y ORDER BY SDATE DESC;";
+ const c=compileSavedPage(source,"ORACLE",{KEY:1},{...plan,orderBy:["ID"],search:null,sort:null});
+ for(const statement of [c.oracleCountSql!,c.countSql,c.pageSql]){
+  assert.match(statement,/^WITH X AS/);assert.match(statement,/PARTITION BY ID ORDER BY SDATE DESC/);
+  assert.match(statement,/FROM \(SELECT ID, SDATE FROM Y ORDER BY SDATE DESC\) uqp_page/);assert.ok(!statement.includes("{{KEY}}"));
+ }
+ assert.equal(c.binds.KEY,1);
+ const nested=compileSavedPage("SELECT ID FROM (SELECT ID FROM T ORDER BY ID DESC) WHERE ROWNUM<=10","ORACLE",{},{...plan,search:null,sort:null});
+ assert.match(nested.pageSql,/ORDER BY ID DESC/);
+});
+test("SQL Server permits nested analytic ordering but rejects outer ORDER BY and CTEs; unsafe Oracle shapes remain rejected",()=>{
+ const p={...plan,search:null,sort:null};
+ const c=compileSavedPage("SELECT ID, ROW_NUMBER() OVER (ORDER BY ID DESC) RN FROM T","SQLSERVER",{},p);
+ assert.match(c.consistentSql!,/ROW_NUMBER\(\) OVER \(ORDER BY ID DESC\)/);
+ for(const source of ["SELECT ID FROM T ORDER BY ID","WITH X AS (SELECT ID FROM T) SELECT ID FROM X"])assert.throws(()=>compileSavedPage(source,"SQLSERVER",{},p));
+ for(const source of ["WITH FUNCTION F RETURN NUMBER IS BEGIN RETURN 1; END; SELECT F FROM DUAL","WITH X AS (SELECT ID FROM T) DELETE FROM T","WITH X AS (SELECT ID FROM T) SEARCH DEPTH FIRST BY ID SET O SELECT ID FROM X","SELECT ID FROM T /* comment */","SELECT q'[x]' AS TXT, ID FROM T","SELECT ID FROM T ORDER BY ID FETCH FIRST 1 ROW ONLY","SELECT ID FROM (SELECT ID FROM T"]){
+  assert.throws(()=>compileSavedPage(source,"ORACLE",{},p));
+ }
+});
