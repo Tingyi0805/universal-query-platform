@@ -42,13 +42,13 @@ export function QueryHierarchyEditor({queryId}:{queryId:number}){
  const {accessToken}=useAuth(),[graph,setGraph]=useState<Graph|null>(null),[revision,setRevision]=useState<string|null>(null),[queries,setQueries]=useState<{id:number;name:string}[]>([]);
  const [options,setOptions]=useState<Record<number,Options>>({}),[parent,setParent]=useState("root"),[child,setChild]=useState(""),[message,setMessage]=useState(""),[busy,setBusy]=useState(false);
  const base=`/queries/${queryId}/hierarchy`;
- const [reload,setReload]=useState(0),live=useRef("");const identity=`${queryId}|${accessToken}|${reload}`;live.current=identity;
- useEffect(()=>{const controller=new AbortController();setGraph(null);setRevision(null);setMessage("");setOptions({});
+ const [reload,setReload]=useState(0),live=useRef(""),savedGraph=useRef("");const identity=`${queryId}|${accessToken}|${reload}`;live.current=identity;
+ useEffect(()=>{const controller=new AbortController();setGraph(null);savedGraph.current="";setRevision(null);setMessage("");setOptions({});
   void Promise.all([apiRequest<{graph:Graph|null;revision:string}>(base+"/configuration",{signal:controller.signal},accessToken),apiRequest<{queries:{id:number;name:string}[]}>("/queries",{signal:controller.signal},accessToken)]).then(async([saved,list])=>{
    if(controller.signal.aborted)return;
    const g=saved.graph??{version:1 as const,root:"root",nodes:[{id:"root",queryId,layout:"TABLE" as const,pageSize:20,orderBy:[]}],edges:[]};
    const entries=await Promise.all(g.nodes.map(async n=>[n.queryId,await apiRequest<Options>(`/queries/${n.queryId}/hierarchy/options`,{signal:controller.signal},accessToken)] as const));
-   if(controller.signal.aborted)return;setOptions(Object.fromEntries(entries));setGraph(g);setRevision(saved.revision);setQueries(list.queries);setParent(g.root);
+   if(controller.signal.aborted)return;setOptions(Object.fromEntries(entries));setGraph(g);savedGraph.current=saved.graph?JSON.stringify(g):"";setRevision(saved.revision);setQueries(list.queries);setParent(g.root);
   }).catch(()=>{if(!controller.signal.aborted)setMessage("需由有效 SYSTEM_ADMIN 配置已發布且已確認欄位政策的 Query。929 尚未安裝或授權／版本不可驗證時停用；本頁不會執行 SQL 安裝。");});
   return()=>controller.abort();
  },[base,accessToken,queryId,reload]);
@@ -64,7 +64,7 @@ export function QueryHierarchyEditor({queryId}:{queryId:number}){
  const patchNode=(id:string,p:Partial<Node>)=>graph&&setGraph({...graph,nodes:graph.nodes.map(n=>n.id===id?{...n,...p}:n)});
  const patchEdge=(id:string,p:Partial<Edge>)=>graph&&setGraph({...graph,edges:graph.edges.map(e=>e.id===id?{...e,...p}:e)});
  async function save(){if(!graph||!revision||busy)return;const issues=configurationIssues(graph,options,nameOf);if(issues.length){setMessage("請先修正下方設定問題。");return;}setBusy(true);setMessage("");try{
-  const result=await apiRequest<{revision:string}>(base+"/configuration",{method:"PUT",body:JSON.stringify({graph,expectedRevision:revision})},accessToken);if(live.current!==identity)return;setRevision(result.revision);setMessage("多層設定與稽核已儲存；Runtime 每層仍會重新驗權。");
+  const result=await apiRequest<{revision:string}>(base+"/configuration",{method:"PUT",body:JSON.stringify({graph,expectedRevision:revision})},accessToken);if(live.current!==identity)return;setRevision(result.revision);savedGraph.current=JSON.stringify(graph);setMessage("多層設定與稽核已儲存；Runtime 每層仍會重新驗權。");
  }catch(error){if(live.current!==identity)return;setRevision(null);
   const failure=error as {code?:string;requestId?:string};
   const code=typeof failure?.code==="string"&&/^[A-Z_0-9]{1,100}$/.test(failure.code)?failure.code:"";
@@ -72,13 +72,24 @@ export function QueryHierarchyEditor({queryId}:{queryId:number}){
   const reason:Record<string,string>={HIERARCHY_MASTER_PANELS_INVALID:"主從式連動須有 1 至 4 組獨立末層明細。",HIERARCHY_PARAMETER_MAPPING_INVALID:"參數映射不完整或不符合子查詢定義。",HIERARCHY_MASKED_OR_HIDDEN_KEY:"排序或映射欄位不符合目前欄位授權。",HIERARCHY_AUTHORIZATION_CHANGED:"查詢授權或版本已異動。",HIERARCHY_GRAPH_INVALID:"多層查詢架構或設定不正確。"};
   setMessage(`未確認儲存成功。${reason[code]??"請確認設定、版本及權限。"}${code?`（${code}）`:""}${requestId?` Request ID: ${requestId}`:""} 請重新載入確認；不會自動重送。`);
  }finally{if(live.current===identity)setBusy(false);}}
+ async function rebind(){
+  if(!graph||!revision||revision==="MISSING"||busy||savedGraph.current!==JSON.stringify(graph))return;
+  if(!window.confirm("確認各層 Query 已完成目前版本的核准與發布，並同步已儲存的多層設定？此操作不會替 Query 核准或發布。"))return;
+  setBusy(true);setMessage("");
+  try{
+   const result=await apiRequest<{revision:string}>(base+"/configuration/rebind",{method:"POST",body:JSON.stringify({expectedRevision:revision})},accessToken,()=>live.current===identity);
+   if(live.current!==identity)return;
+   setRevision(result.revision);setMessage("已同步多層查詢的版本綁定；請重新開始查詢。");
+  }catch(error){if(live.current!==identity)return;setRevision(null);setMessage(error instanceof Error?error.message:"版本同步未確認成功，請重新載入後確認。");}
+  finally{if(live.current===identity)setBusy(false);}
+ }
  const movePanel=(id:string,direction:number)=>{if(!graph)return;const edge=graph.edges.find(e=>e.id===id);if(!edge)return;const siblings=graph.edges.map((e,i)=>({e,i})).filter(x=>x.e.from===edge.from);const position=siblings.findIndex(x=>x.e.id===id),target=siblings[position+direction];if(!target)return;const edges=[...graph.edges],from=siblings[position]!.i;[edges[from],edges[target.i]]=[edges[target.i]!,edges[from]!];setGraph({...graph,edges});};
  const nameOf=(id:string)=>{const node=graph?.nodes.find(n=>n.id===id);return node?(queries.find(q=>q.id===node.queryId)?.name??`Query ${node.queryId}`):id;};
  const issues=graph?configurationIssues(graph,options,nameOf):[];
  return <section className="hierarchy-editor">
   <div className="hierarchy-heading section-title">
    <div><h2>第二階段：多層查詢設定</h2><p>設定各層查詢版型、分頁方式與父子參數關聯。每層 Query 皆須已發佈並通過權限與稽核驗證。</p></div>
-   <button className="secondary-button" type="button" disabled={busy} onClick={()=>setReload(n=>n+1)}>重新載入多層設定</button>
+   <div><button className="secondary-button" type="button" disabled={busy} onClick={()=>setReload(n=>n+1)}>重新載入多層設定</button><button className="secondary-button" type="button" disabled={busy||!graph||!revision||revision==="MISSING"||savedGraph.current!==JSON.stringify(graph)||issues.length>0} onClick={()=>void rebind()}>同步已儲存版本</button></div>
   </div>
   {message&&<p className="notice hierarchy-notice" role="status">{message}</p>}
   {graph&&<>
