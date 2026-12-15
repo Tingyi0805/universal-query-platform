@@ -78,3 +78,15 @@ test("master paging accepts only the selected row, configured panel id and integ
  const response=await f.call(path,{rowRef,panelId:"open",page:2});
  assert.equal(response.status,200);assert.equal((await response.json()).panels[0].pagination.page,2);
 });
+
+test("only a live administrator can renew the persisted graph; CAS, mapping and authorization remain mandatory",async t=>{
+ const f=await setup(t),path="1/hierarchy/configuration/rebind",body={expectedRevision:f.state.revision};
+ f.state.admin=false;assert.equal((await f.call(path,body)).status,403);f.state.admin=true;
+ assert.equal((await f.call(path,{...body,bindings:{root:"forged"}})).status,400);
+ assert.equal((await f.call(path,{expectedRevision:"9".repeat(16)})).status,409);
+ f.state.parameterType="STRING";assert.equal((await f.call(path,body)).status,400);
+ f.state.parameterType="NUMBER";f.state.denied=2;assert.ok((await f.call(path,body)).status>=400);
+ assert.equal(f.state.saves,0);f.state.denied=0;
+ const ok=await f.call(path,body);assert.equal(ok.status,200);assert.equal((await ok.json()).revision,"2".repeat(16));assert.equal(f.state.saves,1);
+ assert.equal(f.state.pages.length,0);
+});
