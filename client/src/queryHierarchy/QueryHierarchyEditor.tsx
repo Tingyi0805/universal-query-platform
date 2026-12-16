@@ -136,7 +136,7 @@ export function QueryHierarchyEditor({queryId}:{queryId:number}){
    <div className="hierarchy-config-section">
     <h3>父子關聯與參數映射</h3>
     {!graph.edges.length&&<p className="hierarchy-hint">尚未建立父子關聯，請先從上方新增。</p>}
-    <div className="hierarchy-edge-list">{graph.edges.map(edge=>{const n=graph.nodes.find(n=>n.id===edge.from)!;const fields=options[n.queryId]?.columns.filter(c=>canUseKey(n,c,"map"))??[];const triggerFields=options[n.queryId]?.columns.filter(c=>canUseKey(n,c,"trigger"))??[];return <fieldset className="hierarchy-config-card hierarchy-edge-card" key={edge.id}>
+    <div className="hierarchy-edge-list">{graph.edges.map(edge=>{const n=graph.nodes.find(n=>n.id===edge.from)!;const fields=options[n.queryId]?.columns.filter(c=>canUseKey(n,c,"map"))??[];const hiddenCandidates=options[n.queryId]?.columns.filter(c=>c.isVisible===false&&c.canBind)??[];const triggerFields=options[n.queryId]?.columns.filter(c=>canUseKey(n,c,"trigger"))??[];return <fieldset className="hierarchy-config-card hierarchy-edge-card" key={edge.id}>
      <legend>{nameOf(edge.from)} → {nameOf(edge.to)}</legend>
      <div className="hierarchy-fields hierarchy-edge-fields">
       <label>操作名稱<input aria-label={`${edge.id} 操作名稱`} value={edge.label} onChange={e=>patchEdge(edge.id,{label:e.target.value})}/></label>
@@ -147,7 +147,12 @@ export function QueryHierarchyEditor({queryId}:{queryId:number}){
      </div>
      {edge.bindings.length>0&&<div className="hierarchy-mapping">
       <h4>參數映射</h4>
-      <div className="hierarchy-fields hierarchy-mapping-fields">{edge.bindings.map((b,i)=><label key={b.parameter}><span>父欄位 → {b.parameter} <small className="field-hint">（{b.type}）</small></span><select aria-label={`映射 ${edge.id} ${b.parameter}`} value={b.field} onChange={e=>patchEdge(edge.id,{bindings:edge.bindings.map((v,j)=>i===j?{...v,field:e.target.value}:v)})}><option value="">請選擇</option>{fields.map(f=><option key={f.name} value={f.name}>{f.label}</option>)}</select></label>)}</div>
+      {hiddenCandidates.length>0&&<div className="hierarchy-hidden-mapping">
+       <p className="field-hint">父層隱藏欄位須先確認用途，才會成為下方映射選項；欄位不會顯示於查詢畫面。</p>
+       {hiddenCandidates.map(candidate=><label key={candidate.name}><span><input type="checkbox" checked={n.hiddenMappingKeys?.includes(candidate.name)??false} disabled={!n.hiddenMappingKeys?.includes(candidate.name)&&(n.hiddenMappingKeys?.length??0)>=100} onChange={e=>patchNode(n.id,{hiddenMappingKeys:e.target.checked?[...(n.hiddenMappingKeys??[]),candidate.name]:(n.hiddenMappingKeys??[]).filter(k=>k!==candidate.name)})}/> {candidate.label}（{candidate.name}）允許參數映射</span></label>)}
+      </div>}
+      {hiddenCandidates.length===0&&<p className="field-hint">目前沒有可用隱藏映射欄位；若剛修改 Report 版面，請確認已重新核准發佈，並重新載入多層設定。</p>}
+      <div className="hierarchy-fields hierarchy-mapping-fields">{edge.bindings.map((b,i)=><label key={b.parameter}><span>父欄位 → {b.parameter} <small className="field-hint">（{b.type}）</small></span><select aria-label={`映射 ${edge.id} ${b.parameter}`} value={b.field} onChange={e=>patchEdge(edge.id,{bindings:edge.bindings.map((v,j)=>i===j?{...v,field:e.target.value}:v)})}><option value="">請選擇</option>{fields.map(f=><option key={f.name} value={f.name}>{f.label}{f.isVisible===false?"（隱藏）":""}</option>)}{hiddenCandidates.filter(f=>!canUseKey(n,f,"map")).map(f=><option key={f.name} value={f.name} disabled>{f.label}（隱藏，請先允許參數映射）</option>)}</select></label>)}</div>
      </div>}
      <div className="hierarchy-edge-actions"><button className="secondary-button hierarchy-remove-button" type="button" onClick={()=>{const edges=graph.edges.filter(e=>e.id!==edge.id),keep=new Set([graph.root]);let previous=0;while(keep.size!==previous){previous=keep.size;for(const e of edges)if(keep.has(e.from))keep.add(e.to);}setGraph({...graph,nodes:graph.nodes.filter(n=>keep.has(n.id)),edges:edges.filter(e=>keep.has(e.from)&&keep.has(e.to))});setParent(graph.root);}}>移除此關聯</button></div>
     </fieldset>;})}</div>
