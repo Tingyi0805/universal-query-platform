@@ -122,10 +122,20 @@ test("Query Publisher configures saved published Queries, mappings, display mode
 
 
  await page.getByLabel("子層 Query").selectOption("2");await page.getByRole("button",{name:"新增父子關聯"}).click();await page.getByLabel("q2 新增排序鍵",{exact:true}).selectOption("ID");
- const field=page.getByLabel(/映射 edge.* KEY/);await field.selectOption("ID");
+ const field=page.getByLabel(/映射 edge.* KEY/);
+ await expect(field.locator('option[value="SDATE"]')).toBeDisabled();
+ const hiddenMapping=page.getByLabel("日期（SDATE）允許參數映射",{exact:true});
+ await hiddenMapping.check();
+ await expect(field.locator('option[value="SDATE"]')).toBeEnabled();
+ await field.selectOption("SDATE");
+ await hiddenMapping.uncheck();
+ await expect(page.getByRole("button",{name:"儲存多層查詢設定"})).toBeDisabled();
+ await expect(field.locator('option[value="SDATE"]')).toBeDisabled();
+ await hiddenMapping.check();
+ await field.selectOption("SDATE");
  await page.getByLabel(/edge.* 觸發/).selectOption("COLUMN");await page.getByLabel(/edge.* 明細顯示/).selectOption("MODAL");
  await page.getByRole("button",{name:"儲存多層查詢設定"}).click();await expect(page.getByText(/多層設定與稽核已儲存/)).toBeVisible();
- expect(s.configWrites).toHaveLength(1);const sent=s.configWrites[0];expect(sent.expectedRevision).toBe("MISSING");expect(sent.graph.edges[0].bindings).toEqual([{field:"ID",parameter:"KEY",type:"NUMBER"}]);
+ expect(s.configWrites).toHaveLength(1);const sent=s.configWrites[0];expect(sent.expectedRevision).toBe("MISSING");expect(sent.graph.edges[0].bindings).toEqual([{field:"SDATE",parameter:"KEY",type:"NUMBER"}]);expect(sent.graph.nodes[0].hiddenMappingKeys).toEqual(["SDATE"]);
  expect(sent.graph.nodes[0]).toMatchObject({orderBy:["ID","SDATE"],orderDirections:["ASC","DESC"],hiddenSortKeys:["SDATE"]});
  expect(Object.keys(sent).sort()).toEqual(["expectedRevision","graph"]);expect(JSON.stringify(sent)).not.toContain("SELECT");
 });
