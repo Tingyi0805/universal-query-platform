@@ -108,6 +108,18 @@ test("Query Publisher configures saved published Queries, mappings, display mode
  await rootCard.getByLabel("允許排序",{exact:true}).check();
  await rootCard.getByLabel("root 新增排序鍵",{exact:true}).selectOption("SDATE");
  await rootCard.getByLabel("root 排序方向 2",{exact:true}).selectOption("DESC");
+ // Each removal button aligns with its dropdowns when on the same grid row;
+ // narrow cards may wrap the button below, but must not overlap or overflow.
+ for(const sortRow of await rootCard.locator(".hierarchy-order-key-row").all()){
+  const layout=await sortRow.evaluate(row=>{
+   const selects=Array.from(row.querySelectorAll("select")).map(el=>el.getBoundingClientRect());
+   const button=row.querySelector("button")!.getBoundingClientRect(),bounds=row.getBoundingClientRect();
+   return {count:selects.length,inside:button.left>=bounds.left-1&&button.right<=bounds.right+1,
+    aligned:selects.every(select=>button.top>=select.bottom-1||Math.abs(button.bottom-select.bottom)<=1)};
+  });
+  expect(layout).toEqual({count:2,inside:true,aligned:true});
+ }
+
 
  await page.getByLabel("子層 Query").selectOption("2");await page.getByRole("button",{name:"新增父子關聯"}).click();await page.getByLabel("q2 新增排序鍵",{exact:true}).selectOption("ID");
  const field=page.getByLabel(/映射 edge.* KEY/);await field.selectOption("ID");
