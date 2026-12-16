@@ -1,0 +1,49 @@
+name: UQP PR102 isolated semver lock refresh
+on:
+  push:
+    branches: [chore/uqp-pr102-semver-lock-refresh-20261216]
+    paths: ['.github/workflows/uat-semver-lock-refresh.yml']
+permissions:
+  contents: read
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        include:
+          - directory: server
+            version: '7.8.6'
+          - directory: client
+            version: '6.3.2'
+    defaults:
+      run:
+        working-directory: ${{ matrix.directory }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.1
+      - run: npm install --global npm@12.2.1
+      - name: Resolve same-major patched semver, preserving unrelated dependencies
+        env:
+          VERSION: ${{ matrix.version }}
+        run: |
+          set -euo pipefail
+          npm view "semver@$VERSION" version dist.integrity --json
+          npm pkg set "overrides.semver=$VERSION"
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          node --input-type=module -e 'import fs from "node:fs"; const l=JSON.parse(fs.readFileSync("package-lock.json","utf8")); const found=Object.entries(l.packages).filter(([k])=>k.endsWith("/semver")); if(!found.length||found.some(([,v])=>v.version!==process.env.VERSION)) throw Error("UNEXPECTED_SEMVER_VERSION");'
+          git diff -- package.json package-lock.json
+          npm audit --omit=dev --audit-level=low
+          npm audit --audit-level=low
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: uqp-semver-lock-${{ matrix.directory }}-review-only
+          path: |
+            ${{ matrix.directory }}/package.json
+            ${{ matrix.directory }}/package-lock.json
+          retention-days: 3
