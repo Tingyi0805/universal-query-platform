@@ -31,5 +31,8 @@
     "node": ">=24.15.0 <25",
     "npm": ">=11 <13"
   },
-  "packageManager": "npm@12.2.1"
+  "packageManager": "npm@12.2.1",
+  "overrides": {
+    "semver": "6.3.2"
+  }
 }
