@@ -354,6 +354,8 @@ test("TEST_H01-style hidden NUMBER AMOUNT survives explicit compound sort and ma
    const invalid=structuredClone(g);invalid.nodes[0]![key]=[];
    await assert.rejects(f.service.validate(1,invalid,f.designIdentity),/HIERARCHY_MASKED_OR_HIDDEN_KEY/);
   }
+  // The real repository parses persisted GraphJson into schema order on every read.
+  f.state.graph=parseHierarchyGraph(g);
   f.state.pin=mode==="PIN";const service=mode==="PIN"?f.pinService:f.service;
   const root=await service.create(1,"test-owner",{},f.identity,f.meta);
   assert(!root.result.columns.some(c=>c.name==="AMOUNT"));assert(!root.columns.some(c=>c.name==="AMOUNT"));
