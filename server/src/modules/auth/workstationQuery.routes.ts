@@ -125,7 +125,7 @@ export function createWorkstationQueryRouter(sessions = workstationSessions,
     if (!((req.method === "GET" && /^\/\d+(?:\/parameters\/[A-Z][A-Z0-9_]*\/options)?\/?$/.test(req.path))
       || (req.method === "POST" && /^\/\d+\/execute\/?$/.test(req.path))
       || (req.method === "GET" && /^\/\d+\/hierarchy\/capabilities\/?$/.test(req.path))
-      || (req.method === "POST" && /^\/\d+\/hierarchy\/contexts(?:\/[A-Za-z0-9_-]{43}\/(?:page|navigate|back|refresh))?\/?$/.test(req.path))
+      || (req.method === "POST" && /^\/\d+\/hierarchy\/contexts(?:\/[A-Za-z0-9_-]{43}\/(?:page|navigate|back|refresh|master))?\/?$/.test(req.path))
       || (req.method === "DELETE" && /^\/\d+\/hierarchy\/contexts\/[A-Za-z0-9_-]{43}\/?$/.test(req.path)))) {
       res.status(403).json({ error: { code: "PIN_ASSURANCE_REQUIRED" } }); return;
     }

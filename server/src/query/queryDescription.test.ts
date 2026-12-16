@@ -109,3 +109,11 @@ test("column-only compiler safely preserves literals, translates named scalar bi
     assert.throws(() => compileUnboundDescription({ purpose: "COLUMN_OPTIONS_ONLY", sql, parameterNames: ["ID"], timeoutSec: 5 }, "SQLSERVER"));
   }
 });
+
+
+test("Oracle metadata description strips a single trailing SQL statement terminator",()=>{
+ const sql="SELECT 'a;b' AS LABEL FROM DUAL;  ";
+ assert.equal(compileDescription({sql,parameters:[],timeoutSec:5},"ORACLE").sql,"SELECT 'a;b' AS LABEL FROM DUAL");
+ assert.equal(compileDescription({sql,parameters:[],timeoutSec:5},"SQLSERVER").sql,sql);
+ assert.throws(()=>compileDescription({sql:"SELECT 1; SELECT 2;",parameters:[],timeoutSec:5},"ORACLE"),/DESCRIPTION_SELECT_ONLY/);
+});

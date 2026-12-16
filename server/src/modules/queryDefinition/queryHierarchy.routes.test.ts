@@ -78,3 +78,36 @@ test("master paging accepts only the selected row, configured panel id and integ
  const response=await f.call(path,{rowRef,panelId:"open",page:2});
  assert.equal(response.status,200);assert.equal((await response.json()).panels[0].pagination.page,2);
 });
+
+test("only a live administrator can renew the persisted graph; CAS, mapping and authorization remain mandatory",async t=>{
+ const f=await setup(t),path="1/hierarchy/configuration/rebind",body={expectedRevision:f.state.revision};
+ f.state.admin=false;assert.equal((await f.call(path,body)).status,403);f.state.admin=true;
+ assert.equal((await f.call(path,{...body,bindings:{root:"forged"}})).status,400);
+ assert.equal((await f.call(path,{expectedRevision:"9".repeat(16)})).status,409);
+ f.state.parameterType="STRING";assert.equal((await f.call(path,body)).status,400);
+ f.state.parameterType="NUMBER";f.state.denied=2;assert.ok((await f.call(path,body)).status>=400);
+ assert.equal(f.state.saves,0);f.state.denied=0;
+ const ok=await f.call(path,body);assert.equal(ok.status,200);assert.equal((await ok.json()).revision,"2".repeat(16));assert.equal(f.state.saves,1);
+ assert.equal(f.state.pages.length,0);
+});
+
+test("administrator options retain approved hidden fields after report visibility changes, never masked keys",async t=>{
+ const f=await setup(t);f.state.managerApproved=true;
+ const path="1/hierarchy/options";
+ const before=await f.call(path);assert.equal(before.status,200);
+ assert.deepEqual((await before.json()).columns.find((c:any)=>c.name==="ID"),{name:"ID",label:"識別",canBind:true,isVisible:true});
+ // Simulate the current reloaded and reapproved report definition.
+ f.state.hidden=true;
+ const after=await f.call(path);assert.equal(after.status,200);
+ const candidate=(await after.json()).columns.find((c:any)=>c.name==="ID");
+ assert.deepEqual(candidate,{name:"ID",label:"識別",canBind:true,isVisible:false});
+ assert.equal(f.state.pages.length,0);
+ const g=structuredClone(f.state.graph);
+ await assert.rejects(f.service.validate(1,g,f.identity),/HIERARCHY_MASKED_OR_HIDDEN_KEY/);
+ g.nodes[0]!.hiddenMappingKeys=["ID"];g.nodes[0]!.hiddenSortKeys=["ID"];g.nodes[1]!.hiddenSortKeys=["ID"];
+ await f.service.validate(1,g,f.identity);
+ f.state.managerApproved=false;f.state.masked=true;
+ const masked=await f.call(path);assert.equal(masked.status,200);
+ assert.equal((await masked.json()).columns.some((c:any)=>c.name==="ID"),false);
+ assert.equal(f.state.pages.length,0);
+});

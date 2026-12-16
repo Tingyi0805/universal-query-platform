@@ -30,8 +30,8 @@ function transport(deny=false){
 }
 test("runtime dependency contract: one Tedious version, patched MSAL/uuid/tmp; ExcelJS stays 4.x",()=>{
  assert.equal(typeof require("odbc").connect,"function");
- assert.equal(require("mssql/package.json").version,"12.7.13");assert.equal(driverRequire("tedious/package.json").version,"20.3.8");
- const typesRequire=createRequire(require.resolve("@types/mssql/package.json"));assert.equal(typesRequire("tedious/package.json").version,"20.3.8");
+ assert.equal(require("mssql/package.json").version,"12.7.13");assert.equal(driverRequire("tedious/package.json").version,"20.4.1");
+ const typesRequire=createRequire(require.resolve("@types/mssql/package.json"));assert.equal(typesRequire("tedious/package.json").version,"20.4.1");
  assert.equal(tediousRequire("@azure/identity/package.json").version,"4.14.0");assert.equal(identityRequire("@azure/msal-node/package.json").version,"7.1.2");
  assert.equal(require("exceljs/package.json").version,"4.4.0");assert.equal(excelRequire("uuid/package.json").version,"11.1.1");assert.equal(excelRequire("tmp/package.json").version,"0.2.7");
  for(const ctor of [msal.ConfidentialClientApplication,msal.PublicClientApplication])assert.equal(typeof ctor,"function");

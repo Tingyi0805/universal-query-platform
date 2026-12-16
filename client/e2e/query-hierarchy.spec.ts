@@ -11,7 +11,7 @@ async function setup(page:Page,trigger="ROW",display="PAGE",detail=false,master=
   controls:state.byDepth[state.depth],result:{columns:[{name:"ID"},{name:"NAME"}],rows:[{ID:11,NAME:state.depth===1?`主層頁${state.page}`:detail?detailText:"合成遮蔽○"},...(master?[{ID:22,NAME:"第二筆主清單"}]:[])]},
   pagination:{page:state.page,pageSize:1,totalRows:3,totalPages:3,capped:false},columns:[{key:"c0",name:"ID",label:"識別",canFilter:true,alignment:"LEFT"},{key:"c1",name:"NAME",label:"姓名",canFilter:false,alignment:"LEFT"}],rowRefs:master?[row,"C".repeat(43)]:[row],
   actions:state.depth===1?[{id:"open",label:"看明細",trigger,display,columnKey:trigger==="COLUMN"?"c0":null},...(master?[{id:"note",label:"病歷內容",trigger:"MORE",display:"PAGE",columnKey:null}]:[])]:[]});
- const options=(id:number)=>({columns:[{name:"ID",label:"識別",canBind:true},{name:"NAME",label:"姓名",canBind:false}],parameters:id===1?[]:[{name:"KEY",dataType:"NUMBER",controlType:"NUMBER"}]});
+ const options=(id:number)=>({columns:[{name:"ID",label:"識別",canBind:true},{name:"NAME",label:"姓名",canBind:false},{name:"SDATE",label:"日期",canBind:true,isVisible:false}],parameters:id===1?[]:[{name:"KEY",dataType:"NUMBER",controlType:"NUMBER"}]});
  const query=(id:number)=>({id,code:`Q${id}`,name:id===1?"合成主層":"合成子層",description:null,category:null,categoryId:null,icon:"Table2",datasetId:id,sortOrder:0,isPublished:true,isActive:true,isArchived:false,allowExcelExport:true,auditCount:0,canView:true,canExecute:true,canExport:false,showInPortal:state.portalVisibility[id],isFavorite:id===2,lastUsedAtUtc:new Date().toISOString()});
  await page.route(url=>url.pathname.startsWith("/api/"),async route=>{
   const r=route.request(),path=new URL(r.url()).pathname;
@@ -102,12 +102,41 @@ test("Query Publisher configures saved published Queries, mappings, display mode
  await expect(parent).toHaveClass(/selected/);
  await expect(page.locator(".publisher-editor .publish-badge")).toHaveText("Published");
  await expect(page.getByRole("button",{name:"取消發佈",exact:true})).toBeVisible();
- await expect(page.getByRole("heading",{name:"第二階段：多層查詢設定"})).toBeVisible();await page.getByLabel("root 排序鍵").selectOption("ID");
- await page.getByLabel("子層 Query").selectOption("2");await page.getByRole("button",{name:"新增父子關聯"}).click();await page.getByLabel("q2 排序鍵").selectOption("ID");
- const field=page.getByLabel(/映射 edge.* KEY/);await field.selectOption("ID");
+ await expect(page.getByRole("heading",{name:"第二階段：多層查詢設定"})).toBeVisible();await page.getByLabel("root 新增排序鍵",{exact:true}).selectOption("ID");
+ const rootCard=page.getByRole("group",{name:"主層 · 合成主層"});
+ await expect(rootCard.getByLabel("root 新增排序鍵",{exact:true}).locator('option[value="SDATE"]')).toHaveCount(0);
+ await rootCard.getByLabel("允許排序",{exact:true}).check();
+ await rootCard.getByLabel("root 新增排序鍵",{exact:true}).selectOption("SDATE");
+ await rootCard.getByLabel("root 排序方向 2",{exact:true}).selectOption("DESC");
+ // Each removal button aligns with its dropdowns when on the same grid row;
+ // narrow cards may wrap the button below, but must not overlap or overflow.
+ for(const sortRow of await rootCard.locator(".hierarchy-order-key-row").all()){
+  const layout=await sortRow.evaluate(row=>{
+   const selects=Array.from(row.querySelectorAll("select")).map(el=>el.getBoundingClientRect());
+   const button=row.querySelector("button")!.getBoundingClientRect(),bounds=row.getBoundingClientRect();
+   return {count:selects.length,inside:button.left>=bounds.left-1&&button.right<=bounds.right+1,
+    aligned:selects.every(select=>button.top>=select.bottom-1||Math.abs(button.bottom-select.bottom)<=1)};
+  });
+  expect(layout).toEqual({count:2,inside:true,aligned:true});
+ }
+
+
+ await page.getByLabel("子層 Query").selectOption("2");await page.getByRole("button",{name:"新增父子關聯"}).click();await page.getByLabel("q2 新增排序鍵",{exact:true}).selectOption("ID");
+ const field=page.getByLabel(/映射 edge.* KEY/);
+ await expect(field.locator('option[value="SDATE"]')).toHaveJSProperty("disabled",true);
+ const hiddenMapping=page.getByLabel("日期（SDATE）允許參數映射",{exact:true});
+ await hiddenMapping.check();
+ await expect(field.locator('option[value="SDATE"]')).toHaveJSProperty("disabled",false);
+ await field.selectOption("SDATE");
+ await hiddenMapping.uncheck();
+ await expect(page.getByRole("button",{name:"儲存多層查詢設定"})).toBeDisabled();
+ await expect(field.locator('option[value="SDATE"]')).toHaveJSProperty("disabled",true);
+ await hiddenMapping.check();
+ await field.selectOption("SDATE");
  await page.getByLabel(/edge.* 觸發/).selectOption("COLUMN");await page.getByLabel(/edge.* 明細顯示/).selectOption("MODAL");
  await page.getByRole("button",{name:"儲存多層查詢設定"}).click();await expect(page.getByText(/多層設定與稽核已儲存/)).toBeVisible();
- expect(s.configWrites).toHaveLength(1);const sent=s.configWrites[0];expect(sent.expectedRevision).toBe("MISSING");expect(sent.graph.edges[0].bindings).toEqual([{field:"ID",parameter:"KEY",type:"NUMBER"}]);
+ expect(s.configWrites).toHaveLength(1);const sent=s.configWrites[0];expect(sent.expectedRevision).toBe("MISSING");expect(sent.graph.edges[0].bindings).toEqual([{field:"SDATE",parameter:"KEY",type:"NUMBER"}]);expect(sent.graph.nodes[0].hiddenMappingKeys).toEqual(["SDATE"]);
+ expect(sent.graph.nodes[0]).toMatchObject({orderBy:["ID","SDATE"],orderDirections:["ASC","DESC"],hiddenSortKeys:["SDATE"]});
  expect(Object.keys(sent).sort()).toEqual(["expectedRevision","graph"]);expect(JSON.stringify(sent)).not.toContain("SELECT");
 });
 test("missing 929 keeps normal Query UI available and does not invent a writable configuration",async({page})=>{
@@ -209,14 +238,15 @@ test("MASTER_DETAIL mobile clears delayed sibling results when identity is clear
 test("Publisher saves MASTER_DETAIL dimensions and leaf layout",async({page})=>{
  const s=await setup(page);await page.goto("/designer/queries");
  await page.locator(".query-list-item").filter({has:page.getByText("合成主層",{exact:true})}).click();
- await page.getByLabel("root 排序鍵").selectOption("ID");await page.getByLabel("root 版型").selectOption("MASTER_DETAIL");
+ await page.getByLabel("root 新增排序鍵",{exact:true}).selectOption("ID");await page.getByLabel("root 版型").selectOption("MASTER_DETAIL");
  await page.getByLabel("root 左側清單寬度").selectOption("40");
  await page.getByLabel("子層 Query").selectOption("2");await page.getByRole("button",{name:"新增父子關聯"}).click();
- await page.getByLabel("q2 排序鍵").selectOption("ID");await page.getByLabel("q2 版型").selectOption("DETAIL");
+ await page.getByLabel("q2 新增排序鍵",{exact:true}).selectOption("ID");await page.getByLabel("q2 版型").selectOption("DETAIL");
+ await page.getByLabel("少量明細優先單頁").check();
  await page.getByLabel(/映射 edge.* KEY/).selectOption("ID");await page.getByLabel(/edge.* 區域高度/).selectOption("480");
  await page.getByRole("button",{name:"儲存多層查詢設定"}).click();await expect(page.getByText(/多層設定與稽核已儲存/)).toBeVisible();
  expect(s.configWrites[0].graph.nodes[0]).toMatchObject({layout:"MASTER_DETAIL",masterWidth:40});
- expect(s.configWrites[0].graph.nodes[1].layout).toBe("DETAIL");expect(s.configWrites[0].graph.edges[0].panelHeight).toBe(480);
+ expect(s.configWrites[0].graph.nodes[1]).toMatchObject({layout:"DETAIL",singlePageMode:true});expect(s.configWrites[0].graph.edges[0].panelHeight).toBe(480);
 });
 
 test("MASTER_DETAIL independent panel pagination keeps sibling pages and resets on row change",async({page})=>{

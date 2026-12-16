@@ -760,7 +760,21 @@ export function QueryPublisherPage() {
           {form.id && !form.isArchived && (
             <ReportColumnsEditor
               queryId={form.id}
-              onChanged={() => setVersionRefreshKey((current) => current + 1)}
+              datasetId={selectedQuery?.datasetId}
+              onChanged={() => {
+                // Successful ReportColumn replacement unpublishes the Query on
+                // the server. Do not leave a stale published hierarchy editor.
+                const id = form.id;
+                setForm(current => current.id === id ? { ...current, isPublished: false } : current);
+                setVersionRefreshKey(current => current + 1);
+                if (form.isPublished) {
+                  setQueryFilter("DRAFT");
+                  setListPage(1);
+                  setNotice("Report 版面已儲存，Query 已回到草稿；請重新核准發佈後再設定多層查詢。");
+                } else {
+                  void load();
+                }
+              }}
             />
           )}
           {form.id && !form.isArchived && canManageAccess && <QueryAccessEditor queryId={form.id} />}

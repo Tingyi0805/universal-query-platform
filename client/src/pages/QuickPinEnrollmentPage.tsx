@@ -109,7 +109,7 @@ export function QuickPinEnrollmentPage() {
       <label>正式登入密碼<input type="password" autoComplete="current-password" value={password}
         onChange={e => setPassword(e.target.value)} required /></label>
       <h2>{stage === "enter" ? "輸入新的個人 PIN" : "再次輸入 PIN 確認"}</h2>
-      <p>{ready ? `目前設定為 ${length} 位數；建議至少 6 位。請避免生日、連續或重複數字。` : "尚未確認 PIN 政策，禁止提交。"}</p>
+      <p>{ready ? `目前 PIN 設定為 ${length} 位數，請避免使用生日、連續或重複數字。` : "尚未確認 PIN 政策，禁止提交。"}</p>
       {ready && <PinPad value={stage === "enter" ? pin : confirmPin}
         onChange={stage === "enter" ? setPin : setConfirmPin} maxLength={length} disabled={busy||!ready} />}
       <div className="form-actions">

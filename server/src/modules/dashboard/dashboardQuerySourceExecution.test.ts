@@ -862,3 +862,24 @@ test("missing legacy policy never grants manager preview to ordinary users or de
   assert.equal(reads, 0);
   assert.deepEqual(f.control.executions, []);
 });
+
+test("Query-only public playback requires a separate current review, exact receipt, and page audit",async()=>{
+ const f=fixture();f.deps.getSensitivity=async()=>({version:0,columns:[]});
+ Object.assign(f.control.bindings.WARD!,{dashboardActive:true,mode:"QUERY_ONLY",modeRevision:1,referenced:true});
+ const version="0000000000000001";
+ const receipt:Awaited<ReturnType<NonNullable<ExecutionDependencies["getManagerApproval"]>>>={approval:{scope:"INTERNAL_SOURCE_MINIMIZED",datasetId:99,dataSourceId:4,definitionVersion:version,sourceConfigurationVersion:version,approvedBy:1,auditLogId:11,columns:["TOTAL"]},publicationStamp:"synthetic",datasetDecisionId:"10"};
+ f.deps.getManagerApproval=async()=>receipt;
+ const {managerPublicReceiptDigest}=await import("../dataset/datasetManagerPublicDisplay.repository.js");
+ let status:"APPROVED"|"STALE"|"UNAPPROVED"="UNAPPROVED",proof=managerPublicReceiptDigest(receipt),auditId=31,audits=0,executions=0;
+ f.deps.getManagerPublicDisplay=async()=>({status,decisionId:"30",fingerprint:"a".repeat(64),columns:["TOTAL"],queryIds:[21],queryProofs:{"21":proof}});
+ f.deps.auditManagerPublicPage=async input=>{audits++;assert.equal(input.decisionId,"30");assert.equal(input.rowCount,1);return auditId;};
+ f.deps.execute=async()=>{executions++;return {columns:[{name:"TOTAL"}],rows:[{TOTAL:17}],rowCount:1,elapsedMs:1,truncated:false};};
+ const service=createQuerySourceExecution(f.deps,()=>true),who={...subject,context:"admin-preview" as const,expiresAt:Math.floor(Date.now()/1000)+60};
+ await assert.rejects(service.page(1,"WARD",who,{page:1}),/QUERY_SOURCE_PUBLIC_POLICY_REQUIRED/);
+ assert.equal(executions,0);status="APPROVED";proof="b".repeat(64);
+ await assert.rejects(service.page(1,"WARD",who,{page:1}),/QUERY_SOURCE_PUBLIC_POLICY_REQUIRED/);assert.equal(executions,0);
+ proof=managerPublicReceiptDigest(receipt);auditId=0;
+ await assert.rejects(service.page(1,"WARD",who,{page:1}),/QUERY_SOURCE_PUBLIC_AUDIT_REQUIRED/);
+ auditId=31;const page=await service.page(1,"WARD",who,{page:1});assert.deepEqual(page.result.rows,[{TOTAL:17}]);assert.equal(audits,2);
+ status="STALE";await assert.rejects(service.page(1,"WARD",who,{page:1,snapshotId:page.snapshotId}),/QUERY_SOURCE_PUBLIC_POLICY_REQUIRED/);
+});

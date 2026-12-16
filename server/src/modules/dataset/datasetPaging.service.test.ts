@@ -45,8 +45,8 @@ test("only requested DB page is fetched; never materializes the complete dataset
 });
 test("Oracle internal paging ordinal is stripped from both metadata and delivered values",async()=>{
  const f=await fixture("45",100,"ORACLE"),r=await f.pager(1,{}, {...plan,search:null,sort:null});
- assert.match(f.calls[1]!.sql,/ROW_NUMBER\(\)/);assert.equal(f.calls[1]!.binds.UQP_HP_OFFSET,10);
- assert.deepEqual(r.result.columns,[{name:"ID"},{name:"NAME"}]);assert.deepEqual(r.result.rows,Array.from({length:10},(_,i)=>({ID:11+i,NAME:"合成"})));assert.match(r.sourceWitness,/^45:[a-f0-9]{64}$/);assert.equal(f.snapshots(),1);assert.equal(f.calls.length,3);
+ assert.match(f.calls[1]!.sql,/ROW_NUMBER\(\)/);assert.equal(f.calls[1]!.binds.UQP_HP_OFFSET,0);
+ assert.deepEqual(r.result.columns,[{name:"ID"},{name:"NAME"}]);assert.deepEqual(r.result.rows,Array.from({length:10},(_,i)=>({ID:11+i,NAME:"合成"})));assert.match(r.sourceWitness,/^45:[a-f0-9]{64}$/);assert.equal(f.snapshots(),1);assert.equal(f.calls.length,2);
  assert(!JSON.stringify(r).includes("UQP_HP_ROW_NUMBER"));
 });
 test("Dataset maxRows is preserved, large COUNT stays exact and empty results still have column metadata",async()=>{
@@ -71,7 +71,49 @@ test("Oracle witness remains stable across pages and rejects changed rows or non
 test("Oracle witnesses cap boundary and preserves metadata with no rows",async()=>{
  const p={...plan,page:1,search:null,sort:null};
  const f=await fixture(45,15,"ORACLE"),r=await f.pager(1,{},p);
- assert.equal(r.pagination.totalRows,15);assert.equal(r.pagination.capped,true);assert.equal(f.calls[2]?.maxRows,16);
+ assert.equal(r.pagination.totalRows,15);assert.equal(r.pagination.capped,true);assert.equal(f.calls[1]?.maxRows,16);
  const empty=await fixture(0,100,"ORACLE"),z=await empty.pager(1,{},p);
  assert.equal(z.result.rowCount,0);assert.equal(z.result.columns.length,2);assert.match(z.sourceWitness,/^0:[a-f0-9]{64}$/);
+});
+
+for(const type of ["SQLSERVER","ORACLE"] as const)test(`${type}: configured compound order and temporary sort preserve tie-break directions`,()=>{
+ const p:SavedPagePlan={...plan,orderBy:["SDATE","ID"],orderDirections:["DESC","ASC"],search:null,sort:null};
+ const quote=(n:string)=>type==="SQLSERVER"?`[${n}]`:`"${n}"`;
+ const c=compileSavedPage("SELECT SDATE, ID FROM t",type,{},p);
+ assert.ok(c.pageSql.includes(`uqp_page.${quote("SDATE")} DESC,uqp_page.${quote("ID")} ASC`));
+ if(c.consistentSql)assert.ok(c.consistentSql.includes(`uqp_rows.${quote("SDATE")} DESC,uqp_rows.${quote("ID")} ASC`));
+ const sorted=compileSavedPage("SELECT SDATE, ID FROM t",type,{},{...p,sort:{column:"ID",direction:"DESC"}});
+ assert.ok(sorted.pageSql.includes(`uqp_page.${quote("ID")} DESC,uqp_page.${quote("SDATE")} DESC`));
+ for(const orderDirections of [["DESC"],["DESC","ASC","ASC"],["DESC;DELETE","ASC"]])assert.throws(()=>compileSavedPage("SELECT SDATE, ID FROM t",type,{},{...p,orderDirections} as SavedPagePlan));
+ const legacy=compileSavedPage("SELECT SDATE, ID FROM t",type,{},{...p,orderDirections:undefined});assert.ok(legacy.pageSql.includes(`uqp_page.${quote("SDATE")} ASC,uqp_page.${quote("ID")} ASC`));
+});
+
+test("Oracle paging hoists standard CTEs and preserves analytic and nested ORDER BY",()=>{
+ const source="WITH X AS (SELECT ID, SDATE, ROW_NUMBER() OVER (PARTITION BY ID ORDER BY SDATE DESC) RN FROM T WHERE ID={{KEY}}), Y AS (SELECT ID, SDATE FROM X WHERE RN=1) SELECT ID, SDATE FROM Y ORDER BY SDATE DESC;";
+ const c=compileSavedPage(source,"ORACLE",{KEY:1},{...plan,orderBy:["ID"],search:null,sort:null});
+ for(const statement of [c.oracleCountSql!,c.countSql,c.pageSql]){
+  assert.match(statement,/^WITH X AS/);assert.match(statement,/PARTITION BY ID ORDER BY SDATE DESC/);
+  assert.match(statement,/FROM \(SELECT ID, SDATE FROM Y ORDER BY SDATE DESC\) uqp_page/);assert.ok(!statement.includes("{{KEY}}"));
+ }
+ assert.equal(c.binds.KEY,1);
+ const nested=compileSavedPage("SELECT ID FROM (SELECT ID FROM T ORDER BY ID DESC) WHERE ROWNUM<=10","ORACLE",{},{...plan,search:null,sort:null});
+ assert.match(nested.pageSql,/ORDER BY ID DESC/);
+});
+test("SQL Server permits nested analytic ordering but rejects outer ORDER BY and CTEs; unsafe Oracle shapes remain rejected",()=>{
+ const p={...plan,search:null,sort:null};
+ const c=compileSavedPage("SELECT ID, ROW_NUMBER() OVER (ORDER BY ID DESC) RN FROM T","SQLSERVER",{},p);
+ assert.match(c.consistentSql!,/ROW_NUMBER\(\) OVER \(ORDER BY ID DESC\)/);
+ for(const source of ["SELECT ID FROM T ORDER BY ID","WITH X AS (SELECT ID FROM T) SELECT ID FROM X"])assert.throws(()=>compileSavedPage(source,"SQLSERVER",{},p));
+ for(const source of ["WITH FUNCTION F RETURN NUMBER IS BEGIN RETURN 1; END; SELECT F FROM DUAL","WITH X AS (SELECT ID FROM T) DELETE FROM T","WITH X AS (SELECT ID FROM T) SEARCH DEPTH FIRST BY ID SET O SELECT ID FROM X","SELECT ID FROM T /* comment */","SELECT q'[x]' AS TXT, ID FROM T","SELECT ID FROM T ORDER BY ID FETCH FIRST 1 ROW ONLY","SELECT ID FROM (SELECT ID FROM T"]){
+  assert.throws(()=>compileSavedPage(source,"ORACLE",{},p));
+ }
+});
+
+test("Oracle retains only requested rows from bounded witness chunks, including a page crossing a chunk boundary",async()=>{
+ const f=await fixture(450,450,"ORACLE"),p={...plan,search:null,sort:null,pageSize:75,page:3};
+ const r=await f.pager(1,{},p);
+ assert.equal(r.result.rowCount,75);assert.equal(r.result.rows[0]?.ID,151);assert.equal(r.result.rows.at(-1)?.ID,225);
+ assert.deepEqual(f.calls.slice(1).map(c=>[c.binds.UQP_HP_OFFSET,c.binds.UQP_HP_LIMIT]),[[0,200],[200,200],[400,50]]);
+ const last=await f.pager(1,{}, {...p,page:6,expectedWitness:r.sourceWitness});
+ assert.equal(last.sourceWitness,r.sourceWitness);assert.equal(last.result.rows[0]?.ID,376);assert.equal(last.result.rows.at(-1)?.ID,450);
 });

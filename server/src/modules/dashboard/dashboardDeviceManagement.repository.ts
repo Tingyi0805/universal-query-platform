@@ -1,5 +1,7 @@
 import { readDeviceAuditHistory } from "../audit/audit.repository.js";
 import { readDeviceList } from "./dashboardDeviceList.js";
+import {managerPublicDisplayRepository} from "../dataset/datasetManagerPublicDisplay.repository.js";
+import {DatasetDisplayError} from "../dataset/datasetDisplaySchema.js";
 import { datasetPublicDisplayRepository } from "../dataset/datasetPublicDisplay.repository.js";
 import { parsePatientAuditKeyring } from "../audit/patientAuditKeyring.js";
 import { requireDeviceLifecycleSchema } from "./dashboardDeviceLifecycleSchema.js";
@@ -45,7 +47,7 @@ export async function deviceManagementSchemaReady(request: sql.Request) {
   return Boolean(result.recordset[0]?.DeviceManagementReady);
 }
 export const defaultDeviceManagementDependencies = { ...defaultQuerySourceDependencies, session: getTokenSessionState,
-  securitySchema: requireSecuritySchema, modeSchema: queryModeSchemaReady, deviceSchema: deviceManagementSchemaReady, lifecycleSchema: requireDeviceLifecycleSchema, publicDisplay: datasetPublicDisplayRepository.getInTransaction };
+  securitySchema: requireSecuritySchema, modeSchema: queryModeSchemaReady, deviceSchema: deviceManagementSchemaReady, lifecycleSchema: requireDeviceLifecycleSchema, publicDisplay: datasetPublicDisplayRepository.getInTransaction, managerPublicDisplay: managerPublicDisplayRepository.getInTransaction };
 export function createDeviceManagementStore(deps = defaultDeviceManagementDependencies): DeviceManagementStore {
   const store = createQuerySourceStore({ ...deps, extend(transaction, base) {
     const request = () => deps.createRequest(transaction);
@@ -70,7 +72,14 @@ export function createDeviceManagementStore(deps = defaultDeviceManagementDepend
         return owner.tokenVersion;
       },
       async credentialPolicy(datasetId) {
-        const display=await deps.publicDisplay(transaction,datasetId);
+        const display=await deps.publicDisplay(transaction,datasetId).catch(async error=>{
+          if(!(error instanceof DatasetDisplayError)||error.code!=="DATASET_DISPLAY_SENSITIVITY_REQUIRED")throw error;
+          const review=await deps.managerPublicDisplay(transaction,datasetId).catch(()=>{throw new QuerySourceError("QUERY_SOURCE_PUBLIC_POLICY_REQUIRED",403);});
+          if(review.status!=="APPROVED"||!review.decisionId)throw new QuerySourceError("QUERY_SOURCE_PUBLIC_POLICY_REQUIRED",403);
+          return null;
+        });
+        // The new repository excludes all legacy rules and patient config.
+        if(display===null)return;
         if (display.status!=="CONFIRMED" || !display.policy?.confirmed || display.policy.sensitivityVersion!==display.sensitivityVersion ||
           !display.policy.grants.some(g=>g.permitted)) throw new QuerySourceError("QUERY_SOURCE_PUBLIC_POLICY_REQUIRED",403);
         const config=(await request().input("datasetId",sql.BigInt,datasetId).query(

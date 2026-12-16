@@ -9,17 +9,52 @@ import {assertSelectOnlySql} from "../../query/selectOnlySql.js";
 import {compileQuery} from "../../query/queryCompiler.js";
 import type {DataSourceAdapter} from "../datasource/adapters/datasourceAdapter.js";
 import type {DataSourceType} from "../datasource/datasource.types.js";
-export type SavedPagePlan={page:number;pageSize:number;orderBy:string[];search:{column:string;text:string}|null;sort:{column:string;direction:"ASC"|"DESC"}|null;expectedWitness?:string};
+export type SavedPagePlan={page:number;pageSize:number;orderBy:string[];orderDirections?:("ASC"|"DESC")[];search:{column:string;text:string}|null;sort:{column:string;direction:"ASC"|"DESC"}|null;expectedWitness?:string};
 const fail=():never=>{throw new Error("HIERARCHY_PAGING_UNSUPPORTED");};
+// Preserve offsets while ignoring ordinary quoted values and identifiers.
+// Alternative Oracle literals and comments remain unsupported by this composer.
+function structuralSql(text:string,type:DataSourceType){
+ if(/\b(?:n?q)\s*'/i.test(text))return fail();
+ const quoted=type==="SQLSERVER"?/'(?:''|[^'])*'|"(?:""|[^"])*"|\[(?:\]\]|[^\]])*\]/g:/'(?:''|[^'])*'|"(?:""|[^"])*"/g;
+ const masked=text.replace(quoted,m=>" ".repeat(m.length));
+ if(/['"]/.test(masked)||type==="SQLSERVER"&&/[\[\]]/.test(masked))return fail();
+ let depth=0;
+ for(let i=0;i<masked.length;i++){
+  const c=masked[i];if(c==="(")depth++;else if(c===")"&&--depth<0)return fail();
+  if(depth===0&&type==="SQLSERVER"&&/^ORDER\s+BY\b/i.test(masked.slice(i))&&(i===0||!/[A-Za-z0-9_$#]/.test(masked[i-1]!)))return fail();
+ }
+ if(depth!==0)return fail();
+ return masked;
+}
+// Only conventional Oracle SELECT CTE lists are hoisted. In particular,
+// WITH FUNCTION/PROCEDURE, recursive decorations and unrecognized forms fail.
+function oracleCte(sql:string){
+ const mask=structuralSql(sql,"ORACLE");
+ if(!/^WITH\b/i.test(mask))return {prefix:"",body:sql};
+ let i=4;
+ const ws=()=>{while(/\s/.test(mask[i]??"")&&i<mask.length)i++;};
+ const take=(pattern:RegExp)=>{ws();const m=pattern.exec(mask.slice(i));if(!m)return fail();i+=m[0].length;};
+ const parens=()=>{ws();if(mask[i]!=="(")return fail();const start=++i;let depth=1;while(i<mask.length&&depth){const c=mask[i++]!;if(c==="(")depth++;else if(c===")")depth--;}if(depth)return fail();return mask.slice(start,i-1);};
+ for(let count=0;count<32;count++){
+  take(/^[A-Za-z_][A-Za-z0-9_$#]*\b/);ws();
+  if(mask[i]==="("){const list=parens();if(!/^\s*[A-Za-z_][A-Za-z0-9_$#]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_$#]*)*\s*$/.test(list))return fail();}
+  take(/^AS\b/i);const body=parens();if(!/^\s*SELECT\b/i.test(body))return fail();
+  ws();if(mask[i]===","){i++;continue;}
+  if(!/^SELECT\b/i.test(mask.slice(i)))return fail();
+  return {prefix:sql.slice(0,i),body:sql.slice(i)};
+ }
+ return fail();
+}
 export function compileSavedPage(sqlText:string,type:DataSourceType,values:Record<string,unknown>,plan:SavedPagePlan){
  assertSelectOnlySql(sqlText);
  // Only safely composable SELECT. Reject unsupported shapes instead of rewriting their meaning.
  const clean=sqlText.trim().replace(/;\s*$/,"");
  const words=clean.replace(/'(?:''|[^'])*'/g,"''");
  if(/\bUQP_HP_[A-Z_]+\b/i.test(words))return fail();
- if(!["SQLSERVER","ORACLE"].includes(type)||!/^SELECT\b/i.test(clean)||/;|--|\/\*|\b(?:ORDER\s+BY|OFFSET|FETCH|FOR\s+XML|FOR\s+JSON|OPTION|OPENQUERY|OPENROWSET|OPENDATASOURCE)\b/i.test(words))return fail();
+ if(!["SQLSERVER","ORACLE"].includes(type)||!(type==="ORACLE"?/^(SELECT|WITH)\b/i:/^SELECT\b/i).test(clean)||/;|--|\/\*|\b(?:OFFSET|FETCH|FOR\s+XML|FOR\s+JSON|OPTION|OPENQUERY|OPENROWSET|OPENDATASOURCE)\b/i.test(words))return fail();
+ structuralSql(clean,type);
  const identifiers=[...plan.orderBy,...(plan.search?[plan.search.column]:[]),...(plan.sort?[plan.sort.column]:[])];
- if(!plan.orderBy.length||identifiers.some(n=>!/^[\p{L}_][\p{L}\p{N}_ ]{0,127}$/u.test(n))||!Number.isSafeInteger(plan.page)||plan.page<1||!Number.isInteger(plan.pageSize)||plan.pageSize<1||plan.pageSize>100||plan.sort&&!['ASC','DESC'].includes(plan.sort.direction))return fail();
+ if(!plan.orderBy.length||plan.orderBy.length>8||new Set(plan.orderBy).size!==plan.orderBy.length||plan.orderDirections&&(plan.orderDirections.length!==plan.orderBy.length||plan.orderDirections.some(d=>d!=="ASC"&&d!=="DESC"))||identifiers.some(n=>!/^[\p{L}_][\p{L}\p{N}_ ]{0,127}$/u.test(n))||!Number.isSafeInteger(plan.page)||plan.page<1||!Number.isInteger(plan.pageSize)||plan.pageSize<1||plan.pageSize>100||plan.sort&&!['ASC','DESC'].includes(plan.sort.direction))return fail();
  const compiled=compileQuery(clean,type,values),prefix="UQP_HP_";
  if(Object.keys(compiled.binds).some(n=>n.toUpperCase().startsWith(prefix)))return fail();
  const quote=(n:string)=>type==="SQLSERVER"?`[${n}]`:`"${n}"`,bind=(n:string)=>type==="SQLSERVER"?`@${prefix}${n}`:`:${prefix}${n}`;
@@ -31,8 +66,10 @@ export function compileSavedPage(sqlText:string,type:DataSourceType,values:Recor
   where=` WHERE CAST(uqp_page.${quote(plan.search.column)} AS ${type==="SQLSERVER"?"nvarchar(4000)":"varchar2(4000)"}) LIKE ${bind("SEARCH")} ESCAPE '~'`;
  }
  const keys=[...(plan.sort?[plan.sort.column]:[]),...plan.orderBy.filter(n=>n!==plan.sort?.column)];
- const order=keys.map((n,i)=>`uqp_page.${quote(n)} ${i===0&&plan.sort?plan.sort.direction:"ASC"}`).join(",");
- const from=` FROM (${compiled.sql}) uqp_page${where}`;
+ const direction=(n:string)=>plan.sort?.column===n?plan.sort.direction:plan.orderDirections?.[plan.orderBy.indexOf(n)]??"ASC";
+ const order=keys.map(n=>`uqp_page.${quote(n)} ${direction(n)}`).join(",");
+ const source=type==="ORACLE"?oracleCte(compiled.sql):{prefix:"",body:compiled.sql};
+ const from=` FROM (${source.body}) uqp_page${where}`;
  // A bounded ordered-key witness detects membership/order drift between pages.
  // One source transaction protects count, uniqueness, witness and page together.
  // It is not a source DDL fence or a snapshot held across HTTP requests.
@@ -45,13 +82,13 @@ export function compileSavedPage(sqlText:string,type:DataSourceType,values:Recor
  SELECT @uqp_witness=HASHBYTES('SHA2_256',CONVERT(nvarchar(max),COALESCE((SELECT TOP (${bind("CAPPLUS")}) uqp_page.*${from} ORDER BY ${order} FOR JSON PATH,INCLUDE_NULL_VALUES),N'[]')));
  SELECT CONVERT(varchar(20),@uqp_total) UQP_HP_TOTAL,CONVERT(varchar(64),@uqp_witness,2) UQP_HP_WITNESS,uqp_rows.*
  FROM (SELECT 1 placeholder) uqp_count OUTER APPLY(SELECT 1 UQP_HP_HAS_ROW,uqp_page.*${from} ORDER BY ${order} OFFSET ${bind("OFFSET")} ROWS FETCH NEXT ${bind("LIMIT")} ROWS ONLY) uqp_rows
- ORDER BY ${keys.map((n,i)=>`uqp_rows.${quote(n)} ${i===0&&plan.sort?plan.sort.direction:"ASC"}`).join(",")};
+ ORDER BY ${keys.map(n=>`uqp_rows.${quote(n)} ${direction(n)}`).join(",")};
  COMMIT; SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
  END TRY BEGIN CATCH IF XACT_STATE()<>0 ROLLBACK; SET TRANSACTION ISOLATION LEVEL READ COMMITTED; THROW; END CATCH;`;
- const oracleCountSql=type==="ORACLE"?`SELECT NVL(SUM(UQP_HP_GROUP_SIZE),0) AS UQP_HP_TOTAL,NVL(MAX(UQP_HP_GROUP_SIZE),0) AS UQP_HP_MAX_GROUP FROM (SELECT COUNT(*) AS UQP_HP_GROUP_SIZE${from} GROUP BY ${plan.orderBy.map(n=>`uqp_page.${quote(n)}`).join(",")})`:null;
- return {consistentSql,oracleCountSql,countSql:`SELECT ${type==="SQLSERVER"?"COUNT_BIG":"COUNT"}(*) AS UQP_HP_TOTAL${from}`,
+ const oracleCountSql=type==="ORACLE"?`${source.prefix}SELECT NVL(SUM(UQP_HP_GROUP_SIZE),0) AS UQP_HP_TOTAL,NVL(MAX(UQP_HP_GROUP_SIZE),0) AS UQP_HP_MAX_GROUP FROM (SELECT COUNT(*) AS UQP_HP_GROUP_SIZE${from} GROUP BY ${plan.orderBy.map(n=>`uqp_page.${quote(n)}`).join(",")})`:null;
+ return {consistentSql,oracleCountSql,countSql:`${source.prefix}SELECT ${type==="SQLSERVER"?"COUNT_BIG":"COUNT"}(*) AS UQP_HP_TOTAL${from}`,
   pageSql:type==="SQLSERVER"?`SELECT uqp_page.*${from} ORDER BY ${order} OFFSET ${bind("OFFSET")} ROWS FETCH NEXT ${bind("LIMIT")} ROWS ONLY`:
-   `SELECT * FROM (SELECT uqp_page.*,ROW_NUMBER() OVER(ORDER BY ${order}) AS UQP_HP_ROW_NUMBER${from}) uqp_ranked WHERE UQP_HP_ROW_NUMBER>${bind("OFFSET")} AND UQP_HP_ROW_NUMBER<=(${bind("OFFSET")}+${bind("LIMIT")}) ORDER BY UQP_HP_ROW_NUMBER`,binds};
+   `${source.prefix}SELECT * FROM (SELECT uqp_page.*,ROW_NUMBER() OVER(ORDER BY ${order}) AS UQP_HP_ROW_NUMBER${from}) uqp_ranked WHERE UQP_HP_ROW_NUMBER>${bind("OFFSET")} AND UQP_HP_ROW_NUMBER<=(${bind("OFFSET")}+${bind("LIMIT")}) ORDER BY UQP_HP_ROW_NUMBER`,binds};
 }
 export const savedPageDependencies={getDataset,listDatasetParameters,getDataSourceConfig,
  createAdapter:async(type:DataSourceType):Promise<DataSourceAdapter>=>(await import("../datasource/adapters/adapterFactory.js")).createDataSourceAdapter(type)};
@@ -108,11 +145,12 @@ export function createSavedDatasetPager(deps=savedPageDependencies){return async
    });
    return {...raw,columns,rows,rowCount:rows.length};
   };
-  const page=await readPage(offset,limit,Math.min(limit,Math.max(0,totalRows-offset)));
-  // Witness the bounded ordered result including the first capped-out row,
-  // but retain only the requested page. Hash type-tagged scalar values; reject
-  // unsupported LOB/object/unsafe numeric representations instead of guessing.
-  const hash=createHash("sha256"),signature=JSON.stringify(page.columns);
+  // The page and witness now derive from exactly the same ordered reads in
+  // the same read-only transaction. Retain only the requested rows and one
+  // bounded chunk. Avoid the separate, redundant page query.
+  const witnessRows=Number(exact>BigInt(ds.maxRows)?BigInt(ds.maxRows)+1n:exact);
+  const first=await readPage(0,Math.max(1,Math.min(200,witnessRows)),Math.min(200,witnessRows));
+  const hash=createHash("sha256"),signature=JSON.stringify(first.columns);
   hash.update(signature+"\\n");
   const atom=(v:unknown):unknown=>{
    if(v===null||typeof v==="string"||typeof v==="boolean")return v;
@@ -121,21 +159,21 @@ export function createSavedDatasetPager(deps=savedPageDependencies){return async
    if(Buffer.isBuffer(v))return ["binary",v.toString("base64")];
    throw new Error("HIERARCHY_WITNESS_VALUE_UNSUPPORTED");
   };
-  const encode=(row:Record<string,unknown>)=>JSON.stringify(page.columns.map(c=>atom(row[c.name])));
-  const expectedPage=page.rows.map(encode);
+  const encode=(row:Record<string,unknown>)=>JSON.stringify(first.columns.map(c=>atom(row[c.name])));
+  const pageRows:Record<string,unknown>[]=[];
   let bytes=Buffer.byteLength(signature);
-  const witnessRows=Number(exact>BigInt(ds.maxRows)?BigInt(ds.maxRows)+1n:exact);
   for(let pos=0;pos<witnessRows;pos+=200){
-   const size=Math.min(200,witnessRows-pos),chunk=await readPage(pos,size,size);
+   const size=Math.min(200,witnessRows-pos),chunk=pos===0?first:await readPage(pos,size,size);
    if(JSON.stringify(chunk.columns)!==signature)throw new Error("HIERARCHY_PAGE_INVALID");
    for(let i=0;i<chunk.rows.length;i++){
-    const encoded=encode(chunk.rows[i]!);bytes+=Buffer.byteLength(encoded)+1;
+    const row=chunk.rows[i]!,encoded=encode(row);bytes+=Buffer.byteLength(encoded)+1;
     if(bytes>16000000)throw new Error("HIERARCHY_WITNESS_CAPACITY");
-    const index=pos+i-offset;
-    if(index>=0&&index<expectedPage.length&&expectedPage[index]!==encoded)throw new Error("HIERARCHY_SOURCE_PAGE_CHANGED");
+    if(pos+i>=offset&&pos+i<Math.min(offset+limit,totalRows))pageRows.push(row);
     hash.update(encoded+"\\n");
    }
   }
+  if(pageRows.length!==Math.min(limit,Math.max(0,totalRows-offset)))throw new Error("HIERARCHY_PAGE_INVALID");
+  const page={...first,rows:pageRows,rowCount:pageRows.length};
   remaining();
   const sourceWitness=`${exact}:${hash.digest("hex")}`;
   if(plan.expectedWitness&&plan.expectedWitness!==sourceWitness)throw new Error("HIERARCHY_SOURCE_PAGE_CHANGED");

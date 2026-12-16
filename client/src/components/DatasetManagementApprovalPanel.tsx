@@ -4,7 +4,7 @@ import { useAuth } from "../auth/AuthContext";
 
 type ApprovalStatus = {
   usage: { active: boolean; definitionVersion: string };
-  playback?: { status: "APPROVED" | "UNAPPROVED" | "STALE" | "BLOCKED"; permittedColumns: number; message: string };
+  playback?: { status: "APPROVED" | "UNAPPROVED" | "STALE" | "BLOCKED"; permittedColumns: number; message: string; managerReview?: {fingerprint:string;columns:string[];decisionId:string|null;status:"APPROVED"|"UNAPPROVED"|"STALE"} };
   previewSafety?: {
     status: "BLOCKED" | "POLICY_CONFIRMED" | "MANAGER_APPROVED";
     code: string;
@@ -31,9 +31,10 @@ export function DatasetManagementApprovalPanel({
   const [status, setStatus] = useState<ApprovalStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [reviewed, setReviewed] = useState<string|null>(null);
   const reload = useCallback(async () => {
     if (!admin) return;
-    setBusy(true);
+    setBusy(true);setReviewed(null);
     try {
       const result = await apiRequest<ApprovalStatus>(
         "/datasets/" + datasetId + "/management-approval", {}, accessToken
@@ -84,14 +85,16 @@ export function DatasetManagementApprovalPanel({
   async function setPlayback(approve: boolean) {
     if (!admin || !hasPermission("EXECUTE_QUERY") || !status?.usage.active || !canSubmit || busy ||
         status.playback?.status === "BLOCKED" || !status.playback) return;
+    const review=status.playback.managerReview;
+    if(approve&&review&&reviewed!==review.fingerprint)return;
     if (!window.confirm(approve
-      ? "確認核准此 Dataset 公共播放？公開內容仍依系統現有資料保護政策處理。"
+      ? review ? "確認目前 SQL 在所有允許的查詢條件下，輸出內容均不含可識別個人資料、敏感或其他不得公開的資訊，適合公共播放？" : "確認核准此 Dataset 公共播放？公開內容仍依系統現有資料保護政策處理。"
       : "確認撤銷此 Dataset 公共播放授權？")) return;
     setBusy(true);
     setMessage("");
     try {
-      await apiRequest("/datasets/" + datasetId + "/management-approval/playback",
-        { method: "PUT", body: JSON.stringify({ approve, requestId: approvalRequestId() }) }, accessToken);
+      await apiRequest("/datasets/" + datasetId + "/management-approval/"+(review?"manager-public-playback":"playback"),
+        { method: "PUT", body: JSON.stringify(review?{approve,confirmedNonIdentifying:approve,expectedFingerprint:review.fingerprint,expectedDecisionId:review.decisionId,requestId:approvalRequestId()}:{approve,requestId:approvalRequestId()}) }, accessToken);
       setMessage(approve ? "已核准公共播放。" : "已撤銷公共播放授權。");
       await onUpdated();
     } catch (e) {
@@ -129,9 +132,13 @@ export function DatasetManagementApprovalPanel({
               status.playback?.status === "STALE" ? "需重新核准" :
               status.playback?.status === "UNAPPROVED" ? "未核准" : "尚未具備播放條件"}</p>
             <p role="status">{status.playback?.message}</p>
+            {status.playback?.managerReview&&<div>
+              <p>已儲存輸出欄位（僅供審查，不顯示資料值）：{status.playback.managerReview.columns.join("、")}</p>
+              {status.playback.status!=="APPROVED"&&<label><input type="checkbox" disabled={busy||!canSubmit} checked={reviewed===status.playback.managerReview.fingerprint} onChange={e=>setReviewed(e.target.checked?status.playback!.managerReview!.fingerprint:null)}/> 已檢視目前 SQL、資料範圍及所有允許的查詢條件，確認所有輸出均不含可識別個人資料、敏感或其他不得公開資訊，適合公共顯示。</label>}
+            </div>}
           </div>
           <button className="secondary-button" type="button" disabled={busy || !canSubmit || !hasPermission("EXECUTE_QUERY") ||
-            !status.usage.active || !status.playback || status.playback.status === "BLOCKED"}
+            !status.usage.active || !status.playback || status.playback.status === "BLOCKED" || !!status.playback.managerReview&&status.playback.status!=="APPROVED"&&reviewed!==status.playback.managerReview.fingerprint}
             onClick={() => void setPlayback(status.playback?.status !== "APPROVED")}>
             {status.playback?.status === "APPROVED" ? "撤銷播放核准" : "核准公共播放"}
           </button>

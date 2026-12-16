@@ -15,9 +15,11 @@ import { hierarchyFixture } from "../queryDefinition/queryHierarchy.testFixture.
 const credential = `12345678-1234-4234-8234-123456789abc.${Buffer.alloc(32, 7).toString("base64url")}`;
 const token = `12345678-1234-4234-8234-123456789abd.${Buffer.alloc(32, 8).toString("base64url")}`;
 async function fixture(run: (f: { state: { active: boolean; phase: string; successes: number; failures: number; executes: number; generation:string; prefs:QueryDefaults; writes:number[] };
-  request: (path: string, method?: string, cookie?: string, body?:unknown) => Promise<Response> }) => Promise<void>) {
+  request: (path: string, method?: string, cookie?: string, body?:unknown) => Promise<Response> }) => Promise<void>, master = false) {
   const state = { active: true, phase: "", successes: 0, failures: 0, executes: 0,generation:"2",prefs:{available:true,device:{mode:"PERSONAL_FIRST",queryId:4,revision:1},personalQueryId:null} as QueryDefaults,writes:[] as number[] };
   const hierarchy=hierarchyFixture();hierarchy.state.managerApproved=true;hierarchy.state.pinApproved=true;
+  if(master){const g=hierarchy.state.graph;g.nodes[0]!.layout="MASTER_DETAIL";g.nodes.push({...g.nodes[1]!,id:"detailB",queryId:3});g.edges.push({...g.edges[0]!,id:"openB",to:"detailB",trigger:"MORE"});}
+
   const sessions = { ...workstationSessions, read: async () => state.active ? {
     workstationId: 7, credentialVersion: 1, generation: state.generation, userId: 8, username: "synthetic", displayName: "Synthetic",
     tokenVersion: 1, pinVersion: 1, permissions: ["VIEW_QUERY", "EXECUTE_QUERY"], sessionId: "B", authMethod: "PIN" as const,
@@ -139,3 +141,19 @@ test("fullscreen preference is session-owned and fixed device prevents override"
  f.state.prefs.device.fullscreenPolicy={mode:"FIXED",enabled:false};assert.equal((await f.request("/fullscreen","PUT",undefined,{enabled:true})).status,403);
  assert.equal((await (await f.request("/")).json()).defaults.fullscreen.enabled,false);
 }));
+
+
+test("PIN master-detail HTTP delivers authorized leaf panels and rejects stale sessions",()=>fixture(async f=>{
+ const created=await f.request("/1/hierarchy/contexts","POST");assert.equal(created.status,200);
+ const root=await created.json() as any;assert.equal(root.layout,"MASTER_DETAIL");
+ const path=`/1/hierarchy/contexts/${root.contextId}/master`;
+ const body={rowRef:root.rowRefs[0]};
+ const selected=await f.request(path,"POST",undefined,body);assert.equal(selected.status,200);
+ const result=await selected.json();assert.deepEqual(result.panels.map((p:any)=>p.id),["open","openB"]);
+ assert.ok(result.panels.every((p:any)=>p.result.rows.length===1));
+ const paged=await f.request(path,"POST",undefined,{...body,panelId:"openB",page:2});assert.equal(paged.status,200);
+ assert.deepEqual((await paged.json()).panels.map((p:any)=>p.pagination.page),[1,2]);
+ const anonymous=await f.request(path,"POST","",body);assert.equal(anonymous.status,401);
+ f.state.generation="3";
+ const old=await f.request(path,"POST",undefined,body);assert.equal(old.status,404);assert.doesNotMatch(await old.text(),/rowRefs|王○/);
+},true));

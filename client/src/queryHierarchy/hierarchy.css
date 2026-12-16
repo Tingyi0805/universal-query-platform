@@ -93,6 +93,10 @@
 .hierarchy-wide { grid-column: 1 / -1; }
 .hierarchy-editor .hierarchy-add-fields { align-items: end; }
 .hierarchy-add-fields > button { justify-self: start; min-height: 42px; }
+/* Align remove controls with the selects, not their labels. Keep grid wrapping on narrow cards. */
+.hierarchy-editor .hierarchy-order-key-row { align-items: end; }
+.hierarchy-editor .hierarchy-order-key-row > button { align-self: end; min-height: 42px; }
+.hierarchy-editor .hierarchy-order-key-row + .hierarchy-order-key-row { margin-top: 8px; }
 .hierarchy-edge-list { display: grid; gap: 14px; }
 .hierarchy-mapping {
   margin-top: 14px;
