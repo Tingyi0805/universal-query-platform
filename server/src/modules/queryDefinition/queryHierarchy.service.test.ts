@@ -361,7 +361,7 @@ test("TEST_H01-style hidden NUMBER AMOUNT survives explicit compound sort and ma
   assert.deepEqual((f.state.pages[0]!.plan as any).orderBy,["SDATE","AMOUNT"]);
   assert.deepEqual((f.state.pages[0]!.plan as any).orderDirections,["DESC","DESC"]);
   const child=await service.act(1,root.contextId,"test-owner",f.identity,{kind:"NAVIGATE",edge:"open",rowRef:root.rowRefs[0]},f.meta);
-  assert.equal(child.depth,2);assert.equal(f.state.pages[1]!.values.KEY,102);
+  assert("depth" in child);assert.equal(child.depth,2);assert.equal(f.state.pages[1]!.values.KEY,102);
   assert.equal(f.state.successes,2);
  }
 });
