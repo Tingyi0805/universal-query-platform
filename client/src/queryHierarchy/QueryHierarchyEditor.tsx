@@ -114,7 +114,7 @@ export function QueryHierarchyEditor({queryId}:{queryId:number}){
        </div>:null}
        <strong>伺服器組合排序鍵</strong>
        <p className="field-hint">依序排序（最多 8 欄）；組合鍵須能唯一識別每筆紀錄。舊設定未指定方向時維持 ASC。</p>
-       {n.orderBy.map((key,index)=><div className="hierarchy-fields" key={index}>
+       {n.orderBy.map((key,index)=><div className="hierarchy-fields hierarchy-order-key-row" key={index}>
         <label>第 {index+1} 欄<select aria-label={`${n.id} 排序鍵 ${index+1}`} value={key} onChange={e=>patchNode(n.id,{orderBy:n.orderBy.map((v,i)=>i===index?e.target.value:v)})}><option value="">請選擇穩定鍵</option>{options[n.queryId]?.columns.filter(c=>canUseKey(n,c,"sort")&&(!n.orderBy.includes(c.name)||c.name===key)).map(c=><option key={c.name} value={c.name}>{c.label}</option>)}</select></label>
         <label>方向<select aria-label={`${n.id} 排序方向 ${index+1}`} value={n.orderDirections?.[index]??"ASC"} onChange={e=>patchNode(n.id,{orderDirections:n.orderBy.map((_,i)=>i===index?e.target.value as "ASC"|"DESC":n.orderDirections?.[i]??"ASC")})}><option value="ASC">ASC（小到大）</option><option value="DESC">DESC（大到小）</option></select></label>
         <button type="button" className="secondary-button" onClick={()=>patchNode(n.id,{orderBy:n.orderBy.filter((_,i)=>i!==index),orderDirections:n.orderBy.length>1?n.orderBy.map((_,i)=>n.orderDirections?.[i]??"ASC").filter((_,i)=>i!==index):undefined})}>移除排序鍵</button>
