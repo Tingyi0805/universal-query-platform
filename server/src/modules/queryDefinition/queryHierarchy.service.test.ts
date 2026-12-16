@@ -340,3 +340,28 @@ test("authorization revocation during recovery never resumes delivery",async()=>
  assert.equal(f.state.successes,1);f.state.denied=0;
  await assert.rejects(f.service.act(1,r.contextId,"a",f.identity,{kind:"REFRESH"},f.meta),/CONTEXT_NOT_FOUND/);
 });
+
+test("TEST_H01-style hidden NUMBER AMOUNT survives explicit compound sort and mapping in JWT and PIN",async()=>{
+ for(const mode of ["JWT","PIN"] as const){
+  const f=hierarchyFixture();f.state.amountScenario=true;f.state.managerApproved=true;f.state.pinApproved=true;
+  const g=f.state.graph;g.nodes[0]!.orderBy=["SDATE","AMOUNT"];g.nodes[0]!.orderDirections=["DESC","DESC"];
+  g.nodes[0]!.hiddenSortKeys=["AMOUNT"];g.nodes[0]!.hiddenMappingKeys=["AMOUNT"];
+  g.edges[0]!.bindings=[{field:"AMOUNT",parameter:"KEY",type:"NUMBER"}];
+  const options=await f.service.options(1,f.designIdentity);
+  assert.deepEqual(options.columns.find(c=>c.name==="AMOUNT"),{name:"AMOUNT",label:"金額",isVisible:false,canBind:true});
+  await f.service.validate(1,g,f.designIdentity);
+  for(const key of ["hiddenSortKeys","hiddenMappingKeys"] as const){
+   const invalid=structuredClone(g);invalid.nodes[0]![key]=[];
+   await assert.rejects(f.service.validate(1,invalid,f.designIdentity),/HIERARCHY_MASKED_OR_HIDDEN_KEY/);
+  }
+  f.state.pin=mode==="PIN";const service=mode==="PIN"?f.pinService:f.service;
+  const root=await service.create(1,"test-owner",{},f.identity,f.meta);
+  assert(!root.result.columns.some(c=>c.name==="AMOUNT"));assert(!root.columns.some(c=>c.name==="AMOUNT"));
+  assert(!Object.hasOwn(root.result.rows[0]!,"AMOUNT"));
+  assert.deepEqual((f.state.pages[0]!.plan as any).orderBy,["SDATE","AMOUNT"]);
+  assert.deepEqual((f.state.pages[0]!.plan as any).orderDirections,["DESC","DESC"]);
+  const child=await service.act(1,root.contextId,"test-owner",f.identity,{kind:"NAVIGATE",edge:"open",rowRef:root.rowRefs[0]},f.meta);
+  assert.equal(child.depth,2);assert.equal(f.state.pages[1]!.values.KEY,102);
+  assert.equal(f.state.successes,2);
+ }
+});
