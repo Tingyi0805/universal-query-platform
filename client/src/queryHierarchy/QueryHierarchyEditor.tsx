@@ -104,14 +104,15 @@ export function QueryHierarchyEditor({queryId}:{queryId:number}){
       <label>每頁筆數<input aria-label={`${n.id} 每頁筆數`} type="number" min={1} max={100} disabled={n.singlePageMode===true} value={n.pageSize} onChange={e=>patchNode(n.id,{pageSize:Number(e.target.value)})}/></label>
       {(n.singlePageMode||n.id!==graph.root&&!graph.edges.some(e=>e.from===n.id)&&n.layout!=="MASTER_DETAIL")&&<label className="hierarchy-wide"><span><input type="checkbox" checked={n.singlePageMode===true} onChange={e=>patchNode(n.id,{singlePageMode:e.target.checked})}/> 少量明細優先單頁</span><small className="field-hint">最多每頁 100 筆，超過則自動分頁；共用工作站固定分頁政策優先，Dataset 筆數上限仍有效。</small></label>}
       <div className="hierarchy-wide">
-       {(options[n.queryId]?.columns.some(c=>c.isVisible===false)||n.hiddenMappingKeys?.length||n.hiddenSortKeys?.length)?<div>
+       <div>
         <strong>隱藏欄位伺服器用途</strong>
         <p className="field-hint">只允許目前資料政策已核准的原始欄位。勾選不會將欄位顯示於查詢畫面。</p>
+        {!(options[n.queryId]?.columns.some(c=>c.isVisible===false)||n.hiddenMappingKeys?.length||n.hiddenSortKeys?.length)&&<p className="field-hint">目前沒有可用的隱藏欄位。請確認 Report Designer 已取消欄位顯示、未設定群組或彙總，並重新核准發佈及載入多層設定。</p>}
         {[...new Set([...(options[n.queryId]?.columns.filter(c=>c.isVisible===false).map(c=>c.name)??[]),...(n.hiddenMappingKeys??[]),...(n.hiddenSortKeys??[])])].map(k=>{const candidate=options[n.queryId]?.columns.find(c=>c.name===k&&c.canBind&&c.isVisible===false);return <div className="hierarchy-fields" key={k}>
          <span>{candidate?.label??k}（隱藏）</span>
          {(["hiddenMappingKeys","hiddenSortKeys"] as const).map(purpose=><label key={purpose}><input type="checkbox" checked={n[purpose]?.includes(k)??false} disabled={!candidate&&!n[purpose]?.includes(k)||!n[purpose]?.includes(k)&&(n[purpose]?.length??0)>=(purpose==="hiddenSortKeys"?8:100)} onChange={e=>patchNode(n.id,{[purpose]:e.target.checked?[...(n[purpose]??[]),k]:(n[purpose]??[]).filter(v=>v!==k)})}/>{purpose==="hiddenMappingKeys"?"允許參數映射":"允許排序"}</label>)}
         </div>;})}
-       </div>:null}
+       </div>
        <strong>伺服器組合排序鍵</strong>
        <p className="field-hint">依序排序（最多 8 欄）；組合鍵須能唯一識別每筆紀錄。舊設定未指定方向時維持 ASC。</p>
        {n.orderBy.map((key,index)=><div className="hierarchy-fields hierarchy-order-key-row" key={index}>
